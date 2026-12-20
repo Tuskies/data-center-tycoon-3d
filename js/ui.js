@@ -14,10 +14,12 @@ import {
     GLOBAL_REGIONS,
     LOAN_PRODUCTS,
     MAX_UPGRADE_LEVEL,
+    RACK_FAN_TIERS,
     RESEARCH_TREE,
     SAVE_STORAGE_KEY,
     SERVER_TYPES,
-    SLA_TIERS
+    SLA_TIERS,
+    TILE_SIZE
 } from './config.js';
 
 function fmtMoney(n) {
@@ -335,20 +337,44 @@ export class UIManager {
             const dots = building.servers.map(s => `<span class="status-dot ${s.status}" title="${SERVER_TYPES[s.typeId]?.name} (${s.status})"></span>`).join('');
             const localT = typeof building.localTempC === 'number' ? building.localTempC : this.game.infrastructure.temperatureC;
             const tempTone = localT >= 40 ? 'crit' : localT >= 32 ? 'warn' : 'good';
+            const reachPct = building.cracReachPct || 0;
+            const cracDrop = building.cracCoolingC || 0;
+            const fanCount = building.fanCount || 0;
+            const fanDrop = building.fanCoolingC || 0;
+            const nextFan = this.game.servers.getNextRackFanTier(building);
+            const disc = this.game.infrastructure.getHardwareDiscount();
+            const fanPrice = nextFan ? Math.round(nextFan.cost * (1 - disc)) : 0;
+            const canBuyFan = nextFan && this.game.economy.canAfford(fanPrice);
+
             rackExtra = `
                 <div class="specs-row">
                     <span class="spec-pill ${tempTone}">Rack Temp: ${localT.toFixed(1)}°C</span>
-                    <span class="spec-pill ${building.inColdAisle ? 'info' : ''}">${building.inColdAisle ? 'Cold-Aisle Active' : 'Standard Aisle'}</span>
+                    <span class="spec-pill ${reachPct > 0 || cracDrop > 0 ? 'info' : 'warn'}">${reachPct > 0 ? `CRAC Reach ${reachPct}% (-${cracDrop.toFixed(1)}°C)` : cracDrop > 0 ? `Liquid (-${cracDrop.toFixed(1)}°C)` : 'No CRAC in Range'}</span>
+                    <span class="spec-pill ${fanCount > 0 ? 'good' : ''}">Fans: ${fanCount}/3${fanDrop > 0 ? ` (-${fanDrop.toFixed(1)}°C)` : ''}</span>
+                    <span class="spec-pill ${building.inColdAisle ? 'info' : ''}">${building.inColdAisle ? 'Cold-Aisle' : 'Standard Aisle'}</span>
                     <span class="spec-pill">Load: ${(building.rackPowerKW || 0.6).toFixed(1)} kW</span>
-                    <span class="spec-pill">Heat: ${(building.rackHeatKW || 0.4).toFixed(1)} kW</span>
                 </div>
                 <div class="card-row">
                     <span style="color:var(--text-secondary);font-size:11.5px;">Servers (${building.servers.length}/${maxSlots})</span>
                     <div style="display:flex;gap:4px;align-items:center;">${dots || '<span style="color:var(--text-muted);font-size:11px;">Empty Rack</span>'}</div>
                 </div>
+                ${nextFan
+                    ? `<button class="btn btn-primary btn-sm btn-full" data-insp-action="install-fan" data-id="${building.id}" ${canBuyFan ? '' : 'disabled'}>+ Install Fan Tier ${nextFan.tier}: ${nextFan.name} (${fmtMoney(fanPrice)})</button>`
+                    : `<span class="spec-pill good" style="text-align:center;">In-Rack Cooling Fans Maxed (3/3 · -11°C)</span>`}
                 <div style="display:flex;gap:6px;">
                     <button class="btn btn-cyan btn-sm" style="flex:1;" data-insp-action="manage-rack" data-id="${building.id}">Manage Servers</button>
                     ${building.servers.length > 0 ? `<button class="btn btn-secondary btn-sm" data-insp-action="save-bp" data-id="${building.id}">Save Blueprint</button>` : ''}
+                </div>
+            `;
+        } else if (building.typeId === 'cooling_unit') {
+            const reachTiles = (def.coolingRadiusTiles || 9.0) + ((building.level || 1) - 1) * 1.2;
+            const racksCooled = this.game.servers.getRacks().filter(r =>
+                Math.hypot(r.worldX - building.worldX, r.worldZ - building.worldZ) / TILE_SIZE <= reachTiles
+            ).length;
+            rackExtra = `
+                <div class="specs-row">
+                    <span class="spec-pill info">Active Reach: ${reachTiles.toFixed(1)} tiles</span>
+                    <span class="spec-pill ${racksCooled > 0 ? 'good' : 'warn'}">Cooling ${racksCooled} Server Rack${racksCooled === 1 ? '' : 's'}</span>
                 </div>
             `;
         }
@@ -397,6 +423,11 @@ export class UIManager {
         } else if (action === 'manage-rack') {
             this.selectedRackId = id;
             this.openTab('servers');
+        } else if (action === 'install-fan') {
+            const res = this.game.servers.installRackFan(id);
+            this.showToast(res.ok ? `Installed ${res.tier.name} (-${res.tier.localTempDropC}°C local)!` : res.msg, res.ok ? 'success' : 'warning');
+            this.renderInspector(this.game.buildingMgr.getById(id));
+            this.renderActivePanel(false);
         } else if (action === 'save-bp') {
             const res = this.game.servers.saveRackBlueprint(id);
             this.showToast(res.ok ? `Saved Blueprint: ${res.blueprint.name}` : res.msg, res.ok ? 'success' : 'warning');
@@ -805,6 +836,15 @@ export class UIManager {
             `;
         }).join('');
 
+        const nextFan = this.game.servers.getNextRackFanTier(activeRack);
+        const fanDisc = this.game.infrastructure.getHardwareDiscount();
+        const fanPrice = nextFan ? Math.round(nextFan.cost * (1 - fanDisc)) : 0;
+        const canBuyFan = nextFan && this.game.economy.canAfford(fanPrice);
+        const fanCount = activeRack.fanCount || 0;
+        const fanDrop = activeRack.fanCoolingC || 0;
+        const reachPct = activeRack.cracReachPct || 0;
+        const cracDrop = activeRack.cracCoolingC || 0;
+
         return `
             <div class="card">
                 <div class="card-row">
@@ -831,10 +871,21 @@ export class UIManager {
                     <span class="spec-pill ${tempTone}">${rackTemp.toFixed(1)}°C</span>
                 </div>
                 <div class="specs-row">
-                    <span class="spec-pill ${activeRack.inColdAisle ? 'info' : ''}">${activeRack.inColdAisle ? 'Cold-Aisle Cooled' : 'Standard Aisle'}</span>
+                    <span class="spec-pill ${reachPct > 0 || cracDrop > 0 ? 'info' : 'warn'}">${reachPct > 0 ? `CRAC Reach ${reachPct}% (-${cracDrop.toFixed(1)}°C)` : cracDrop > 0 ? `Liquid (-${cracDrop.toFixed(1)}°C)` : 'No CRAC in Range'}</span>
+                    <span class="spec-pill ${fanCount > 0 ? 'good' : ''}">Rack Fans: ${fanCount}/3${fanDrop > 0 ? ` (-${fanDrop.toFixed(1)}°C)` : ''}</span>
+                    <span class="spec-pill ${activeRack.inColdAisle ? 'info' : ''}">${activeRack.inColdAisle ? 'Cold-Aisle' : 'Standard Aisle'}</span>
                     <span class="spec-pill">Power: ${(activeRack.rackPowerKW || 0.6).toFixed(1)} kW</span>
                     <span class="spec-pill">Heat: ${(activeRack.rackHeatKW || 0.4).toFixed(1)} kW</span>
-                    <span class="spec-pill">Rack Lv.${activeRack.level}</span>
+                </div>
+                <div class="server-slot-item" style="background:rgba(6,182,212,0.07);border-color:rgba(56,189,248,0.28);">
+                    <div class="card-row">
+                        <strong style="font-size:12px;">In-Rack Cooling Fans (${fanCount}/3)</strong>
+                        <span class="spec-pill ${fanCount > 0 ? 'good' : ''}">${fanCount > 0 ? `-${fanDrop.toFixed(1)}°C Active` : 'None Installed'}</span>
+                    </div>
+                    <div class="card-desc">${nextFan ? nextFan.desc : 'Maximum triple high-static fan chimney installed (-11.0°C local cooling & +16 kW heat removal).'}</div>
+                    ${nextFan
+                        ? `<button class="btn btn-cyan btn-sm" data-action="install-rack-fan" data-rack="${activeRack.id}" ${canBuyFan ? '' : 'disabled'}>+ Install ${nextFan.name} (${fmtMoney(fanPrice)})</button>`
+                        : ''}
                 </div>
                 <div style="display:flex;flex-direction:column;gap:6px;">${installedHtml}</div>
             </div>
@@ -1017,16 +1068,17 @@ export class UIManager {
 
             <div class="card">
                 <div class="card-row">
-                    <span class="card-title">Thermal &amp; Cold-Aisle Efficiency</span>
+                    <span class="card-title">Thermal, CRAC Reach &amp; Cold Aisles</span>
                     <span class="spec-pill ${infra.isCriticalTemp ? 'crit' : infra.isOverheating ? 'warn' : 'good'}">Hall ${infra.temperatureC.toFixed(1)}°C · Peak ${infra.hottestRackTempC.toFixed(1)}°C</span>
                 </div>
                 <div class="progress-track"><div class="progress-fill ${cRatio > 95 ? 'crit' : cRatio > 78 ? 'warn' : 'good'}" style="width:${cRatio}%"></div></div>
                 <div class="specs-row">
                     <span class="spec-pill warn">Heat: ${infra.heatGenKW.toFixed(1)} kW</span>
                     <span class="spec-pill info">Cooling: ${infra.coolingCapKW.toFixed(1)} kW</span>
-                    <span class="spec-pill ${infra.aisleEfficiencyBonusPct > 0 ? 'good' : ''}">Cold-Aisle: +${infra.aisleEfficiencyBonusPct}% (${infra.coldAisleRackCount} racks)</span>
+                    <span class="spec-pill ${infra.aisleEfficiencyBonusPct > 0 ? 'good' : ''}">Cold-Aisle: +${infra.aisleEfficiencyBonusPct}%</span>
+                    <span class="spec-pill info">CRAC Coverage: ${this.game.servers.getRacks().filter(r => (r.cracReachPct || 0) > 0 || (r.cracCoolingC || 0) > 0).length}/${this.game.servers.getRacks().length} racks</span>
                 </div>
-                <div class="card-desc">Pair racks front-to-front across an aisle or place CRACs beside aligned rows for up to <strong>+20% cooling efficiency</strong> and cooler local rack temps.</div>
+                <div class="card-desc">Each <strong>CRAC Unit</strong> actively chills air across a <strong>9-tile reach</strong> (+1.2 tiles/Lv). For heavy racks, install <strong>In-Rack Cooling Fans</strong> (up to -11°C) in the <strong>Servers</strong> tab or 3D Inspector!</div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
                     <button class="btn btn-cyan btn-sm" style="flex:1;" data-action="place-building" data-type="cooling_unit">+ CRAC Unit</button>
                     <button class="btn btn-secondary btn-sm" data-action="toggle-thermal">${this.game.world.thermalOverlayEnabled ? 'Hide' : 'Show'} Thermal</button>
@@ -1700,6 +1752,13 @@ export class UIManager {
             const res = this.game.servers.fillRack(btn.dataset.rack, btn.dataset.type);
             if (!res.ok) this.showToast(res.msg, 'warning');
             else this.showToast(`Installed ${res.count} servers into rack!`, 'success');
+            this.renderActivePanel(false);
+        } else if (action === 'install-rack-fan') {
+            const res = this.game.servers.installRackFan(btn.dataset.rack);
+            this.showToast(res.ok ? `Installed ${res.tier.name} (-${res.tier.localTempDropC}°C local)!` : res.msg, res.ok ? 'success' : 'warning');
+            if (this.game.selectedBuildingId === btn.dataset.rack) {
+                this.renderInspector(this.game.buildingMgr.getById(btn.dataset.rack));
+            }
             this.renderActivePanel(false);
         } else if (action === 'buy-clearance') {
             const res = this.game.servers.buyClearanceServer(btn.dataset.rack, btn.dataset.deal);

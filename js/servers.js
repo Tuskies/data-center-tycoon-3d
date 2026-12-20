@@ -1,6 +1,6 @@
 // Data Center Tycoon 3D - Server Hardware Management & Live Status Engine
 
-import { MAX_UPGRADE_LEVEL, SERVER_TYPES } from './config.js';
+import { MAX_UPGRADE_LEVEL, RACK_FAN_TIERS, SERVER_TYPES } from './config.js';
 
 export class ServerManager {
     constructor(game) {
@@ -218,6 +218,35 @@ export class ServerManager {
         this.game.buildingMgr.syncRackVisuals(rack.mesh, rack);
         this.game.audio.playDemolish();
         return { ok: true, refund };
+    }
+
+    // ---- Installable In-Rack Cooling Fans (0 -> 3) ----
+    getNextRackFanTier(rack) {
+        if (!rack || rack.typeId !== 'server_rack') return null;
+        const current = rack.fanCount || 0;
+        return RACK_FAN_TIERS[current] || null;
+    }
+
+    installRackFan(rackId) {
+        const rack = this.game.buildingMgr.getById(rackId);
+        if (!rack || rack.typeId !== 'server_rack') return { ok: false, msg: 'Select a valid Server Rack.' };
+
+        const nextTier = this.getNextRackFanTier(rack);
+        if (!nextTier) return { ok: false, msg: 'Rack already has maximum cooling fans (3/3).' };
+
+        const disc = this.game.infrastructure.getHardwareDiscount();
+        const price = Math.round(nextTier.cost * (1 - disc));
+        if (!this.game.economy.canAfford(price)) {
+            return { ok: false, msg: `Need $${price.toLocaleString()} to install ${nextTier.name}.` };
+        }
+
+        this.game.economy.spend(price, `Installed ${nextTier.name}`);
+        rack.fanCount = nextTier.tier;
+        this.game.buildingMgr.syncRackFans(rack.mesh, rack.fanCount);
+        this.game.audio.playUpgrade();
+        // Immediate thermal sync so the player sees the rack temp drop right away!
+        this.game.stepSimulation(0.01);
+        return { ok: true, tier: nextTier, cost: price };
     }
 
     // ---- Used Hardware / Refurbished Clearance Market ----

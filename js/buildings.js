@@ -170,6 +170,12 @@ export class BuildingManager {
             const bayGroup = new THREE.Group();
             root.add(bayGroup);
             anim.rackBayGroup = bayGroup;
+
+            // Container for dynamically installed spinning in-rack cooling fan kits (0..3)
+            const fanMountGroup = new THREE.Group();
+            root.add(fanMountGroup);
+            anim.rackFanGroup = fanMountGroup;
+            anim.rackFans = [];
         } else if (typeId === 'storage_array') {
             // Enterprise SAN Storage Cabinet
             const body = new THREE.Mesh(new THREE.BoxGeometry(1.42, 2.45, 1.45), m.charcoal);
@@ -537,6 +543,7 @@ export class BuildingManager {
 
         if (buildingState) {
             this.syncRackVisuals(root, buildingState);
+            this.syncRackFans(root, buildingState.fanCount || 0);
             this.syncUpgradePips(root, buildingState.level || 1);
         }
         return root;
@@ -612,6 +619,61 @@ export class BuildingManager {
         });
     }
 
+    // Mounts 1 to 3 spinning 3D active cooling fan units right onto a Server Rack!
+    syncRackFans(mesh, fanCount = 0) {
+        const anim = mesh.userData.anim;
+        if (!anim || !anim.rackFanGroup) return;
+        const m = this._sharedMaterials;
+
+        while (anim.rackFanGroup.children.length > 0) {
+            anim.rackFanGroup.remove(anim.rackFanGroup.children[0]);
+        }
+        anim.rackFans = [];
+        if (fanCount <= 0) return;
+
+        const addFanUnit = (x, y, z, radius, speed) => {
+            const shroud = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.14, 16), m.darkSteel);
+            shroud.position.set(x, y, z);
+            anim.rackFanGroup.add(shroud);
+
+            const collar = new THREE.Mesh(
+                new THREE.TorusGeometry(radius * 0.96, 0.025, 8, 20),
+                m.cyanGlow
+            );
+            collar.rotation.x = Math.PI / 2;
+            collar.position.set(x, y + 0.07, z);
+            anim.rackFanGroup.add(collar);
+
+            const rotor = new THREE.Group();
+            rotor.position.set(x, y + 0.05, z);
+            const hub = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.24, radius * 0.24, 0.06, 8), m.slateLight);
+            rotor.add(hub);
+            for (let b = 0; b < 5; b++) {
+                const blade = new THREE.Mesh(new THREE.BoxGeometry(radius * 1.65, 0.025, radius * 0.28), m.slateLight);
+                blade.rotation.y = (b * Math.PI * 2) / 5;
+                rotor.add(blade);
+            }
+            anim.rackFanGroup.add(rotor);
+            anim.rackFans.push({ group: rotor, speed });
+        };
+
+        const topY = 2.91;
+        if (fanCount === 1) {
+            addFanUnit(0, topY, 0, 0.34, 10.5);
+        } else if (fanCount === 2) {
+            addFanUnit(-0.33, topY, 0, 0.29, 11.5);
+            addFanUnit(0.33, topY, 0, 0.29, -11.5);
+        } else {
+            // Tier 3: Triple high-static exhaust chimney array
+            const chimney = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.18, 1.24), m.charcoal);
+            chimney.position.set(0, 2.94, 0);
+            anim.rackFanGroup.add(chimney);
+            addFanUnit(-0.35, 3.06, -0.22, 0.26, 13.0);
+            addFanUnit(0.35, 3.06, -0.22, 0.26, -13.0);
+            addFanUnit(0, 3.06, 0.30, 0.28, 14.0);
+        }
+    }
+
     syncUpgradePips(mesh, level) {
         const anim = mesh.userData.anim;
         if (!anim || !anim.levelGroup) return;
@@ -638,6 +700,7 @@ export class BuildingManager {
             gz: buildingData.gz,
             rotation: buildingData.rotation || 0,
             level: buildingData.level || 1,
+            fanCount: buildingData.fanCount || 0,
             health: typeof buildingData.health === 'number' ? buildingData.health : 100,
             servers: buildingData.servers ? [...buildingData.servers] : [],
             worldX: pos.x,
@@ -740,6 +803,28 @@ export class BuildingManager {
         pad.position.y = 0.06;
         ghost.add(pad);
 
+        // When placing a CRAC Cooling Unit, show its exact 9-tile cooling reach ring so players see every rack it cools!
+        if (typeId === 'cooling_unit') {
+            const reachWorld = (BUILDINGS.cooling_unit.coolingRadiusTiles || 9.0) * TILE_SIZE;
+            const reachDisc = new THREE.Mesh(
+                new THREE.CircleGeometry(reachWorld, 48),
+                new THREE.MeshBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
+            );
+            reachDisc.rotation.x = -Math.PI / 2;
+            reachDisc.position.y = 0.04;
+            reachDisc.userData.keepColor = true;
+            ghost.add(reachDisc);
+
+            const reachRing = new THREE.Mesh(
+                new THREE.RingGeometry(reachWorld - 0.16, reachWorld, 48),
+                new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false })
+            );
+            reachRing.rotation.x = -Math.PI / 2;
+            reachRing.position.y = 0.05;
+            reachRing.userData.keepColor = true;
+            ghost.add(reachRing);
+        }
+
         this.ghostGroup = ghost;
         this.scene.add(this.ghostGroup);
     }
@@ -766,7 +851,7 @@ export class BuildingManager {
         const tint = valid ? 0x10b981 : 0xef4444;
         const emissive = valid ? 0x059669 : 0x991b1b;
         this.ghostGroup.traverse(obj => {
-            if (obj.isMesh && obj.material) {
+            if (obj.isMesh && obj.material && !obj.userData.keepColor) {
                 obj.material.color.setHex(tint);
                 if (obj.material.emissive) obj.material.emissive.setHex(emissive);
             }
@@ -830,10 +915,18 @@ export class BuildingManager {
 
             if (!anim) continue;
 
-            // Spinning cooling fans
+            // Spinning CRAC / Liquid cooling fans
             for (let f = 0; f < anim.fans.length; f++) {
                 const fan = anim.fans[f];
                 fan.group.rotation[fan.axis] += dt * fan.speed * coolingSpeedMult;
+            }
+
+            // Spinning installed In-Rack Cooling Fans (accelerate when rack is warm!)
+            if (anim.rackFans && anim.rackFans.length > 0) {
+                const rackTempMult = (b.localTempC || 22) > 30 ? 1.65 : 1.0;
+                for (let rf = 0; rf < anim.rackFans.length; rf++) {
+                    anim.rackFans[rf].group.rotation.y += dt * anim.rackFans[rf].speed * rackTempMult;
+                }
             }
 
             // Rotating security cameras
@@ -907,6 +1000,7 @@ export class BuildingManager {
                 gz: b.gz,
                 rotation: b.rotation,
                 level: b.level,
+                fanCount: b.fanCount || 0,
                 health: Number(b.health.toFixed(1)),
                 servers: b.servers.map(s => ({ ...s }))
             }))

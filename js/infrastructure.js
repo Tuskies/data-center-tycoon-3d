@@ -1,6 +1,6 @@
 // Data Center Tycoon 3D - Power, Cooling, Network, Security & Thermal Physics Engine
 
-import { AMBIENT_TEMP_C, BUILDINGS, FLOOR_ZONES, GRID_POWER_TIERS } from './config.js';
+import { AMBIENT_TEMP_C, BUILDINGS, FLOOR_ZONES, GRID_POWER_TIERS, RACK_FAN_TIERS, TILE_SIZE } from './config.js';
 
 export class InfrastructureManager {
     constructor(game) {
@@ -79,8 +79,8 @@ export class InfrastructureManager {
         return Math.min(0.58, solar + batteryTech + this.peakShavingDiscount + certElec);
     }
 
-    // Detects Hot-Aisle / Cold-Aisle rack arrangements and computes localized per-rack temperatures
-    _evaluateColdAisleAndRackThermals(buildings, baseHallTempC) {
+    // Detects Hot-Aisle / Cold-Aisle rack arrangements, real CRAC reach coverage, In-Rack Fan cooling, and per-rack temps
+    _evaluateColdAisleAndRackThermals(buildings, baseHallTempC, coolingTechMult = 1.0, staffCoolBoost = 1.0, coolingEventMult = 1.0) {
         const racks = buildings.filter(b => b.typeId === 'server_rack');
         const cracs = buildings.filter(b => b.typeId === 'cooling_unit');
         const liquidChillers = buildings.filter(b => b.typeId === 'liquid_cooling');
@@ -96,6 +96,8 @@ export class InfrastructureManager {
             [-1, 0]   // rot 3: faces -X
         ];
 
+        const baseCracReach = BUILDINGS.cooling_unit.coolingRadiusTiles || 9.0;
+
         for (let i = 0; i < racks.length; i++) {
             const r = racks[i];
             const [fx, fz] = dirs[r.rotation % 4];
@@ -105,7 +107,6 @@ export class InfrastructureManager {
             for (let j = 0; j < racks.length; j++) {
                 if (i === j) continue;
                 const o = racks[j];
-                // Check opposing front-to-front Cold Aisle across 1–2 tile aisle gap
                 const oppRot = (r.rotation + 2) % 4;
                 if (o.rotation % 4 === oppRot) {
                     const dx = o.gx - r.gx;
@@ -117,36 +118,63 @@ export class InfrastructureManager {
                         break;
                     }
                 }
-                // Or neat side-by-side aligned row with same facing
                 if (o.rotation % 4 === r.rotation % 4 && Math.hypot(o.gx - r.gx, o.gz - r.gz) <= 1.5) {
                     rowMate = true;
                 }
             }
 
-            // Proximity to indoor CRAC cooling units
-            let localCoolingRelief = liquidChillers.length > 0 ? Math.min(3.5, liquidChillers.length * 1.8) : 0;
-            let nearCrac = false;
+            // 1. Campus-wide Liquid Chiller Loop cooling relief
+            let liquidRelief = 0;
+            for (let lc = 0; lc < liquidChillers.length; lc++) {
+                const ch = liquidChillers[lc];
+                const hFactor = Math.max(0.25, (ch.health || 100) / 100);
+                liquidRelief += 5.5 * (1 + ((ch.level || 1) - 1) * 0.28) * hFactor * staffCoolBoost * coolingEventMult;
+            }
+            liquidRelief = Math.min(14.0, liquidRelief);
+
+            // 2. True world-center CRAC Reach & Active Chilled Airflow Delivery
+            let cracCoolingC = 0;
+            let bestReachPct = 0;
+            let cracCountInRange = 0;
             for (let c = 0; c < cracs.length; c++) {
                 const crac = cracs[c];
-                const dist = Math.hypot(crac.gx - r.gx, crac.gz - r.gz);
-                if (dist <= 4.6) {
-                    nearCrac = true;
-                    const strength = (1 - dist / 5.2) * (1 + (crac.level - 1) * 0.25);
-                    localCoolingRelief += 3.2 * strength;
+                const reachTiles = baseCracReach + ((crac.level || 1) - 1) * 1.2;
+                const distTiles = Math.hypot(crac.worldX - r.worldX, crac.worldZ - r.worldZ) / TILE_SIZE;
+                if (distTiles <= reachTiles) {
+                    cracCountInRange++;
+                    // Smooth falloff: 100% right next to CRAC -> 48% at the edge of its 9-tile reach
+                    const proximity = 1.0 - 0.52 * (distTiles / reachTiles);
+                    const pct = Math.round(proximity * 100);
+                    if (pct > bestReachPct) bestReachPct = pct;
+
+                    const lvMult = 1 + ((crac.level || 1) - 1) * 0.28;
+                    const hFactor = Math.max(0.25, (crac.health || 100) / 100);
+                    cracCoolingC += 7.2 * proximity * lvMult * hFactor * coolingTechMult * staffCoolBoost * coolingEventMult;
                 }
             }
-            localCoolingRelief = Math.min(6.5, localCoolingRelief);
+            cracCoolingC = Math.min(16.5, cracCoolingC);
 
-            // Cold-Aisle certified if paired front-to-front across an aisle OR aligned row served by a nearby CRAC
-            r.inColdAisle = pairedFront || (rowMate && nearCrac);
+            // 3. In-Rack Cooling Fans (direct cabinet cooling: -3.5°C / -7.0°C / -11.0°C)
+            const fanTier = r.fanCount > 0 ? RACK_FAN_TIERS[Math.min(RACK_FAN_TIERS.length, r.fanCount) - 1] : null;
+            const fanCoolingC = fanTier ? fanTier.localTempDropC : 0;
+
+            // Cold-Aisle certified if paired front-to-front across an aisle OR aligned row reached by a CRAC
+            r.inColdAisle = pairedFront || (rowMate && cracCountInRange > 0);
             if (r.inColdAisle) coldAisleCount++;
 
-            // Per-rack localized heat concentration
+            // Localized rack temperature = hall baseline + rack server heat concentration - CRAC - Liquid - In-Rack Fans - Cold Aisle
             const rackHeat = r.rackHeatKW || 0;
-            const coldAisleRelief = r.inColdAisle ? 3.2 : 0;
-            const localDensitySpike = Math.max(0, rackHeat - 4.0) * 0.58;
-            const localT = Math.min(64, Math.max(17.5, baseHallTempC + localDensitySpike - localCoolingRelief * 0.55 - coldAisleRelief));
+            const coldAisleRelief = r.inColdAisle ? 3.0 : 0;
+            const localDensitySpike = Math.max(0, rackHeat - 2.2) * 0.72;
+            const totalLocalCooling = cracCoolingC + liquidRelief + fanCoolingC + coldAisleRelief;
+            const localT = Math.min(64, Math.max(16.0, baseHallTempC + localDensitySpike - totalLocalCooling));
+
             r.localTempC = Number(localT.toFixed(1));
+            r.cracReachPct = bestReachPct;
+            r.cracCoolingC = Number((cracCoolingC + liquidRelief).toFixed(1));
+            r.fanCoolingC = Number(fanCoolingC.toFixed(1));
+            r.cracCountInRange = cracCountInRange;
+
             if (r.localTempC > hottest) hottest = r.localTempC;
         }
 
@@ -182,11 +210,12 @@ export class InfrastructureManager {
         let transformerCapKW = 0;
         let generatorCapKW = 0;
         let upsCapKW = 0;
-        let coolingKW = 4.0; // Natural ambient hall ventilation baseline
-        let netGbps = 12; // Base commercial fiber drop
+        let passiveVentKW = 4.0; // Natural ambient ventilation baseline
+        let activeCoolingKW = 0; // Active refrigeration (CRACs, Liquid Chillers, In-Rack Fans)
+        let netGbps = 12;
         let storageTB = 0;
         let secScore = 10 + cyberTechBonus + staffSecurity;
-        let desks = 4; // Base starter capacity
+        let desks = 4;
         let peakShave = 0;
         let maintDisc = 0;
         let hwDisc = 0;
@@ -206,12 +235,22 @@ export class InfrastructureManager {
             bldgHeat += (def.heatGen || 0) * (1 + (b.level - 1) * 0.12);
             buildingMaint += (def.maintenance || 0) * (1 + (b.level - 1) * 0.22);
 
+            // Installed In-Rack Cooling Fans add active cooling capacity + small fan power/maintenance
+            if (b.typeId === 'server_rack' && b.fanCount > 0) {
+                const fanTier = RACK_FAN_TIERS[Math.min(RACK_FAN_TIERS.length, b.fanCount) - 1];
+                if (fanTier) {
+                    activeCoolingKW += fanTier.coolingKW * staffCoolBoost;
+                    bldgPower += fanTier.powerKW;
+                    buildingMaint += fanTier.maintenance;
+                }
+            }
+
             if (def.powerCapacityKW) transformerCapKW += def.powerCapacityKW * eff;
             if (def.backupPowerKW) generatorCapKW += def.backupPowerKW * eff;
             if (def.upsBufferKW) upsCapKW += def.upsBufferKW * eff * batteryTechMult;
             if (def.coolingKW) {
                 const techM = b.typeId === 'cooling_unit' ? coolingTechMult : 1.15;
-                coolingKW += def.coolingKW * eff * techM * staffCoolBoost * coolingEventMult;
+                activeCoolingKW += def.coolingKW * eff * techM * staffCoolBoost * coolingEventMult;
             }
             if (def.bandwidthGbps) netGbps += def.bandwidthGbps * eff * networkTechMult * staffNetBoost;
             if (def.storageTB) storageTB += def.storageTB * eff;
@@ -224,8 +263,9 @@ export class InfrastructureManager {
             if (def.uptimeBonus) upsUptimeBonus += def.uptimeBonus;
         }
 
-        // Apply Cold-Aisle layout efficiency bonus (up to +20% cooling effectiveness!)
-        coolingKW *= (1 + (this.aisleEfficiencyBonusPct || 0) / 100);
+        // Apply Cold-Aisle layout efficiency bonus (up to +20% active cooling effectiveness!)
+        activeCoolingKW *= (1 + (this.aisleEfficiencyBonusPct || 0) / 100);
+        const coolingKW = passiveVentKW + activeCoolingKW;
 
         // Add room zone maintenance
         this.game.unlockedZones.forEach(zId => {
@@ -260,27 +300,35 @@ export class InfrastructureManager {
         this.isPowerOverloaded = this.powerDemandKW > this.powerCapacityKW * 1.01;
         this.blackout = this.gridOutage && this.powerCapacityKW < this.powerDemandKW * 0.5;
 
-        // Thermal physics simulation (incorporating live outdoor weather ambient temperature!)
+        // Active Refrigeration Thermal Physics
         this.heatGenKW = Number((bldgHeat + (serverTotals.heatKW || 0)).toFixed(2));
         this.coolingCapKW = Number(coolingKW.toFixed(2));
 
         const effectiveAmbient = AMBIENT_TEMP_C + (weather.ambientOffsetC || 0);
         const heatRatio = this.heatGenKW / Math.max(4, this.coolingCapKW);
-        let targetTemp = effectiveAmbient + 1.8 + Math.min(8.0, heatRatio * 7.2);
+
+        // Active CRAC/Chiller refrigeration can chill the hall noticeably BELOW ambient temperature!
+        let targetTemp = effectiveAmbient + 1.8 + Math.min(7.5, heatRatio * 6.5);
+        if (activeCoolingKW > 0 && !this.blackout) {
+            const surplusRatio = Math.max(0, Math.min(1, (this.coolingCapKW - this.heatGenKW) / Math.max(12, this.coolingCapKW)));
+            const activeChillDrop = Math.min(8.0, activeCoolingKW * 0.16 * (0.35 + 0.65 * surplusRatio));
+            targetTemp -= activeChillDrop;
+        }
         if (this.heatGenKW > this.coolingCapKW) {
             const excessKW = this.heatGenKW - this.coolingCapKW;
-            targetTemp += Math.min(34, excessKW * 0.72 + (heatRatio - 1) * 14);
+            targetTemp += Math.min(34, excessKW * 0.68 + (heatRatio - 1) * 13);
         }
         if (this.blackout) {
             targetTemp = Math.max(effectiveAmbient + 1.5, this.temperatureC - 6);
         }
-        targetTemp = Math.min(62, Math.max(17.5, targetTemp));
+        targetTemp = Math.min(62, Math.max(16.0, targetTemp));
 
-        // Smooth thermal inertia
-        this.temperatureC += (targetTemp - this.temperatureC) * Math.min(1, dtDays * 5.2);
+        // Snappy thermal response (cools visibly fast as soon as you deploy CRACs or fans!)
+        const inertiaRate = targetTemp < this.temperatureC ? 9.5 : 5.2;
+        this.temperatureC += (targetTemp - this.temperatureC) * Math.min(1, dtDays * inertiaRate);
 
-        // Compute Cold-Aisle efficiency & per-rack localized temperatures!
-        this._evaluateColdAisleAndRackThermals(buildings, this.temperatureC);
+        // Compute Cold-Aisle efficiency, CRAC reach & per-rack localized temperatures!
+        this._evaluateColdAisleAndRackThermals(buildings, this.temperatureC, coolingTechMult, staffCoolBoost, coolingEventMult);
 
         this.isOverheating = this.temperatureC >= 33.5 || this.hottestRackTempC >= 36.0;
         this.isCriticalTemp = this.temperatureC >= 42.5 || this.hottestRackTempC >= 44.0;

@@ -1160,7 +1160,38 @@ export class World {
                 }
             } else {
                 color = 0x06b6d4;
+                const reachTiles = b.typeId === 'liquid_cooling'
+                    ? 6.0
+                    : (9.0 + ((b.level || 1) - 1) * 1.2);
+                const reachWorld = reachTiles * TILE_SIZE;
                 radius = b.typeId === 'liquid_cooling' ? 5.2 : 3.8;
+
+                // Show exact CRAC cooling coverage perimeter ring on the floor!
+                if (b.typeId === 'cooling_unit') {
+                    const reachRing = new THREE.Mesh(
+                        new THREE.RingGeometry(reachWorld - 0.16, reachWorld, 48),
+                        new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.42, side: THREE.DoubleSide })
+                    );
+                    reachRing.rotation.x = -Math.PI / 2;
+                    reachRing.position.set(b.worldX, 0.18, b.worldZ);
+                    this.thermalGroup.add(reachRing);
+
+                    // Draw chilled-air flow lines directly to every Server Rack this CRAC is cooling!
+                    buildingList.forEach(rack => {
+                        if (rack.typeId !== 'server_rack') return;
+                        const dTiles = Math.hypot(rack.worldX - b.worldX, rack.worldZ - b.worldZ) / TILE_SIZE;
+                        if (dTiles <= reachTiles) {
+                            const pts = [
+                                new THREE.Vector3(b.worldX, 0.35, b.worldZ),
+                                new THREE.Vector3((b.worldX + rack.worldX) / 2, 0.65, (b.worldZ + rack.worldZ) / 2),
+                                new THREE.Vector3(rack.worldX, 0.35, rack.worldZ)
+                            ];
+                            const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+                            const lineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.65 });
+                            this.thermalGroup.add(new THREE.Line(lineGeo, lineMat));
+                        }
+                    });
+                }
 
                 // Animated expanding cold airflow wave ring around CRAC/Chiller
                 const wave = new THREE.Mesh(
@@ -1173,7 +1204,7 @@ export class World {
                 this.thermalParticles.push({
                     mesh: wave,
                     kind: 'cool',
-                    maxScale: b.typeId === 'liquid_cooling' ? 4.4 : 3.3,
+                    maxScale: b.typeId === 'liquid_cooling' ? 4.4 : 4.2,
                     phase: Math.random() * 4
                 });
             }

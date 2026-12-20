@@ -1,7 +1,7 @@
 // Data Center Tycoon 3D - Master Game Configuration & Balance Definitions
 
-export const GAME_VERSION = 'v2.0.0';
-export const GAME_BUILD_LABEL = 'Hyperscale Expansion';
+export const GAME_VERSION = 'v2.1.0';
+export const GAME_BUILD_LABEL = 'Thermal & Rack Fan Upgrade';
 export const TILE_SIZE = 2.0; // World meters per grid cell
 export const GAME_DAY_SECONDS = 16; // Real seconds per in-game day at 1x speed
 export const MAX_UPGRADE_LEVEL = 5;
@@ -151,11 +151,12 @@ export const BUILDINGS = {
         size: [1, 2],
         cost: 5500,
         maintenance: 85,
-        powerDraw: 3.5,
+        powerDraw: 3.2,
         heatGen: 0,
-        coolingKW: 22,
-        capacityLabel: '22 kW Heat Removal',
-        description: 'Computer Room Air Conditioner driving chilled underfloor airflow to prevent server thermal throttling.',
+        coolingKW: 32,
+        coolingRadiusTiles: 9.0,
+        capacityLabel: '32 kW Chilled Air · 9-Tile Reach',
+        description: 'Active refrigeration CRAC unit chilling hall air and pushing cold underfloor airflow across a 9-tile radius (+1.2 tiles/Lv).',
         accentColor: '#22d3ee'
     },
     liquid_cooling: {
@@ -166,12 +167,13 @@ export const BUILDINGS = {
         size: [2, 2],
         cost: 24000,
         maintenance: 260,
-        powerDraw: 9.0,
+        powerDraw: 8.5,
         heatGen: 0,
-        coolingKW: 95,
+        coolingKW: 120,
+        coolingRadiusTiles: 99,
         researchReq: 'liquid_cooling',
-        capacityLabel: '95 kW Chilled Liquid Loop',
-        description: 'Industrial outdoor coolant loop engineered for high-density GPU and AI compute halls.',
+        capacityLabel: '120 kW Campus-Wide Liquid Loop',
+        description: 'Industrial outdoor chilled coolant loop cooling every hall and high-density GPU/AI rack across the campus.',
         accentColor: '#06b6d4'
     },
     transformer: {
@@ -410,6 +412,40 @@ export const SERVER_TYPES = {
         description: 'Flagship liquid-ready AI tensor supernode with unprecedented throughput and revenue.'
     }
 };
+
+// Installable In-Rack Cooling Fan Kits (0 -> 3 per Server Rack)
+export const RACK_FAN_TIERS = [
+    {
+        tier: 1,
+        name: 'Top Exhaust Fan Tray',
+        cost: 650,
+        coolingKW: 4.5,
+        localTempDropC: 3.5,
+        powerKW: 0.15,
+        maintenance: 8,
+        desc: '1× High-CFM top exhaust fan pulling hot air out of the cabinet (-3.5°C local).'
+    },
+    {
+        tier: 2,
+        name: 'Dual Push-Pull Fan Array',
+        cost: 950,
+        coolingKW: 9.5,
+        localTempDropC: 7.0,
+        powerKW: 0.30,
+        maintenance: 15,
+        desc: '2× Active dual exhaust fans doubling cabinet airflow (-7.0°C local).'
+    },
+    {
+        tier: 3,
+        name: 'Triple High-Static Fan Chimney',
+        cost: 1450,
+        coolingKW: 16.0,
+        localTempDropC: 11.0,
+        powerKW: 0.45,
+        maintenance: 24,
+        desc: '3× Industrial high-static fans engineered for dense GPU & AI racks (-11.0°C local).'
+    }
+];
 
 // Grid Utility Power Capacity Tiers (purchasable in Power & Cooling)
 export const GRID_POWER_TIERS = [
