@@ -115,48 +115,10 @@ export class Game {
         this.world.setViewMode('interior');
         this.cameraCtrl.setPreset('interior', true);
 
-        // Populate an inviting, immediately playable Stage 1 Starter Data Center!
-        // 1. Starter Server Rack #1 with 3 active Basic Servers (blinking green LEDs right away!)
-        this.buildingMgr.addBuilding({
-            typeId: 'server_rack',
-            gx: -2,
-            gz: -1,
-            rotation: 0,
-            level: 1,
-            servers: [
-                { id: 'srv_1', typeId: 'basic', level: 1, ramUpgrades: 0, storageUpgrades: 0, health: 100, online: true, status: 'operational' },
-                { id: 'srv_2', typeId: 'basic', level: 1, ramUpgrades: 0, storageUpgrades: 0, health: 100, online: true, status: 'operational' },
-                { id: 'srv_3', typeId: 'enterprise', level: 1, ramUpgrades: 0, storageUpgrades: 0, health: 100, online: true, status: 'operational' }
-            ]
-        }, false);
-        this.servers.nextServerId = 4;
+        // True scratch start: completely empty data hall & outdoor utility pad!
+        this.servers.nextServerId = 1;
 
-        // 2. Starter Server Rack #2 ready for immediate expansion
-        this.buildingMgr.addBuilding({
-            typeId: 'server_rack',
-            gx: 0,
-            gz: -1,
-            rotation: 0,
-            level: 1,
-            servers: [
-                { id: 'srv_4', typeId: 'basic', level: 1, ramUpgrades: 0, storageUpgrades: 0, health: 100, online: true, status: 'operational' }
-            ]
-        }, false);
-        this.servers.nextServerId = 5;
-
-        // 3. Starter Core Network Switch
-        this.buildingMgr.addBuilding({ typeId: 'network_switch', gx: -4, gz: -1, rotation: 0, level: 1 }, false);
-
-        // 4. Starter Industrial CRAC Cooling Unit (visible spinning fans!)
-        this.buildingMgr.addBuilding({ typeId: 'cooling_unit', gx: 3, gz: -2, rotation: 0, level: 1 }, false);
-
-        // 5. Starter UPS Unit
-        this.buildingMgr.addBuilding({ typeId: 'ups_system', gx: -4, gz: 2, rotation: 0, level: 1 }, false);
-
-        // 6. Starter Outdoor Utility Transformer so utility pad looks alive!
-        this.buildingMgr.addBuilding({ typeId: 'transformer', gx: -10, gz: 8, rotation: 0, level: 1 }, false);
-
-        // Starter customer contract & initial chart history
+        // Starter marketplace offers (0 active contracts) & clean Day 0 chart baseline
         this.customers.seedStarterState();
         this.economy.seedInitialHistory();
 
@@ -166,7 +128,7 @@ export class Game {
         if (this.onPlacementModeChanged) this.onPlacementModeChanged(null);
         if (this.onPendingEventChanged) this.onPendingEventChanged(null);
 
-        this.notify('Welcome to Data Center Tycoon 3D! Build racks, install servers, and sign cloud contracts.', 'success');
+        this.notify('Welcome! You start with an empty hall and $10,000 seed capital. Open Build to place your first Server Rack!', 'success');
     }
 
     // ---- Room Expansions (Server Room Construction) ----

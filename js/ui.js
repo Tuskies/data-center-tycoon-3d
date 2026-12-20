@@ -463,7 +463,18 @@ export class UIManager {
             `;
         }
 
+        const startupBanner = srv.counts.total === 0 ? `
+            <div class="card" style="border-color:rgba(56,189,248,0.45);background:rgba(14,165,233,0.08);">
+                <div class="card-title" style="color:var(--accent-sky);">Getting Started (From Scratch)</div>
+                <div class="card-desc">Your data hall is completely empty! Build your empire step by step:</div>
+                <div class="checklist-item ${srv.rackCount > 0 ? 'met' : 'unmet'}"><span>${srv.rackCount > 0 ? '✓' : '1.'} Open <strong>Build</strong> &amp; place your first Server Rack ($2,800)</span></div>
+                <div class="checklist-item ${srv.counts.total > 0 ? 'met' : 'unmet'}"><span>${srv.counts.total > 0 ? '✓' : '2.'} Open <strong>Servers</strong> &amp; install 1–2 Basic Servers ($1,200 ea)</span></div>
+                <div class="checklist-item ${this.game.customers.activeContracts.length > 0 ? 'met' : 'unmet'}"><span>${this.game.customers.activeContracts.length > 0 ? '✓' : '3.'} Open <strong>Clients</strong> &amp; sign your first hosting contract!</span></div>
+            </div>
+        ` : '';
+
         return `
+            ${startupBanner}
             <div class="card">
                 <div class="card-row">
                     <div>

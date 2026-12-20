@@ -5,7 +5,8 @@ export const GAME_DAY_SECONDS = 16; // Real seconds per in-game day at 1x speed
 export const MAX_UPGRADE_LEVEL = 5;
 export const BASE_ELECTRICITY_COST_PER_KWH_DAY = 3.2; // $/kW-day baseline tariff
 export const AMBIENT_TEMP_C = 20.0;
-export const SAVE_STORAGE_KEY = 'dct3d_save_v1';
+export const STARTING_CASH = 10000;
+export const SAVE_STORAGE_KEY = 'dct3d_save_v2';
 export const SETTINGS_STORAGE_KEY = 'dct3d_settings_v1';
 
 // Buildable zones in grid coordinates (inclusive min, exclusive max)
@@ -18,7 +19,7 @@ export const FLOOR_ZONES = {
         minZ: -5, maxZ: 5,   // 10 tiles deep (20m)
         unlockedByDefault: true,
         cost: 0,
-        maintenance: 120,
+        maintenance: 50,
         description: 'Primary raised-floor data center hall.'
     },
     east_wing: {
@@ -410,7 +411,7 @@ export const SERVER_TYPES = {
 
 // Grid Utility Power Capacity Tiers (purchasable in Power & Cooling)
 export const GRID_POWER_TIERS = [
-    { level: 1, capacityKW: 60, upgradeCost: 0, dailyLease: 90, label: 'Commercial Feed (60 kW)' },
+    { level: 1, capacityKW: 60, upgradeCost: 0, dailyLease: 40, label: 'Commercial Feed (60 kW)' },
     { level: 2, capacityKW: 140, upgradeCost: 8500, dailyLease: 180, label: 'Industrial Feed (140 kW)' },
     { level: 3, capacityKW: 300, upgradeCost: 22000, dailyLease: 360, label: 'Dedicated Substation (300 kW)' },
     { level: 4, capacityKW: 650, upgradeCost: 52000, dailyLease: 720, label: 'Dual-Redundant 11kV (650 kW)' },

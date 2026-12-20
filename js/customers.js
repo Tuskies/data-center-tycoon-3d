@@ -64,28 +64,48 @@ export class CustomerManager {
         this.activeContracts = [];
         this.availableOffers = [];
 
-        // Starter small business client sized cleanly for the starter rack
-        const starter = {
-            id: `ctr_${this.nextContractId++}`,
-            companyName: 'Northstar Retail Web',
-            categoryId: 'small_biz',
-            categoryName: 'Small Business',
-            reqCompute: 18,
-            reqRam: 48,
-            reqStorage: 6,
-            reqBandwidth: 8,
-            minUptime: 95.0,
-            minSecurity: 0,
-            dailyPayment: 780,
-            signingBonus: 1200,
-            durationDays: 28,
-            daysRemaining: 28,
-            satisfaction: 95,
-            slaMet: true,
-            isVip: false
-        };
-        this.activeContracts.push(starter);
-        this.refreshOffers(true);
+        // Entry-level contracts sized for a brand-new 1-rack startup (1–2 Basic Servers)
+        this.availableOffers.push(
+            {
+                id: `offer_${this.nextContractId++}`,
+                companyName: 'Local Cafe POS Hosting',
+                categoryId: 'small_biz',
+                categoryName: 'Small Business',
+                reqCompute: 10,
+                reqRam: 32,
+                reqStorage: 4,
+                reqBandwidth: 4,
+                minUptime: 95.0,
+                minSecurity: 0,
+                dailyPayment: 390,
+                signingBonus: 950,
+                durationDays: 22,
+                daysRemaining: 22,
+                satisfaction: 92,
+                slaMet: true,
+                isVip: false
+            },
+            {
+                id: `offer_${this.nextContractId++}`,
+                companyName: 'Northstar Retail Web',
+                categoryId: 'small_biz',
+                categoryName: 'Small Business',
+                reqCompute: 22,
+                reqRam: 64,
+                reqStorage: 8,
+                reqBandwidth: 8,
+                minUptime: 95.5,
+                minSecurity: 0,
+                dailyPayment: 720,
+                signingBonus: 1500,
+                durationDays: 28,
+                daysRemaining: 28,
+                satisfaction: 92,
+                slaMet: true,
+                isVip: false
+            }
+        );
+        this.refreshOffers(false);
     }
 
     refreshOffers(forceFull = false) {

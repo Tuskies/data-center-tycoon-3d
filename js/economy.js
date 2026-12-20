@@ -1,11 +1,11 @@
 // Data Center Tycoon 3D - Tycoon Financial Ledger, Valuation & Chart History Engine
 
-import { BASE_ELECTRICITY_COST_PER_KWH_DAY, BUILDINGS, GAME_DAY_SECONDS, SERVER_TYPES } from './config.js';
+import { BASE_ELECTRICITY_COST_PER_KWH_DAY, BUILDINGS, GAME_DAY_SECONDS, SERVER_TYPES, STARTING_CASH } from './config.js';
 
 export class EconomyManager {
     constructor(game) {
         this.game = game;
-        this.cash = 48000;
+        this.cash = STARTING_CASH;
         this.totalRevenueEarned = 0;
         this.totalExpensesPaid = 0;
 
@@ -24,7 +24,7 @@ export class EconomyManager {
         this.dailyExpenses = 0;
         this.dailyProfit = 0;
         this.monthlyProfit = 0;
-        this.companyValuation = 60000;
+        this.companyValuation = STARTING_CASH;
 
         // Rolling history snapshots (1 point per in-game day, max 50 points)
         this.history = {
@@ -127,8 +127,8 @@ export class EconomyManager {
         // Company Valuation: Cash + Infrastructure Equity + Annualized Profit Multiple + Stage Brand Value
         const assetVal = this.computeAssetValue();
         const annualEarnings = Math.max(0, this.dailyProfit * 365);
-        const stageBonus = this.game.stage * 20000;
-        this.companyValuation = Math.max(10000, Math.round(Math.max(0, this.cash) + assetVal + annualEarnings * 0.45 + stageBonus));
+        const stageBonus = (this.game.stage - 1) * 25000;
+        this.companyValuation = Math.max(1000, Math.round(Math.max(0, this.cash) + assetVal + annualEarnings * 0.45 + stageBonus));
 
         // Record daily chart point once per in-game day
         const dayInt = Math.floor(currentDayFloat);
@@ -157,15 +157,16 @@ export class EconomyManager {
 
     seedInitialHistory() {
         if (this.history.days.length > 0) return;
-        for (let i = 0; i < 6; i++) {
+        // Clean empty Day 0 & Day 1 baseline reflecting true zero-to-empire start
+        for (let i = 0; i < 2; i++) {
             this.history.days.push(i);
-            this.history.revenue.push(Math.round(520 + i * 35));
-            this.history.expenses.push(Math.round(310 + i * 12));
-            this.history.powerKW.push(Number((7.5 + i * 0.3).toFixed(1)));
+            this.history.revenue.push(0);
+            this.history.expenses.push(96);
+            this.history.powerKW.push(2.0);
             this.history.powerCapKW.push(60);
-            this.history.tempC.push(22.2);
-            this.history.utilization.push(Math.round(38 + i * 3));
-            this.history.cash.push(Math.round(this.cash - (5 - i) * 300));
+            this.history.tempC.push(22.0);
+            this.history.utilization.push(0);
+            this.history.cash.push(STARTING_CASH);
         }
     }
 
@@ -181,7 +182,7 @@ export class EconomyManager {
 
     deserialize(data) {
         if (!data) return;
-        this.cash = typeof data.cash === 'number' ? data.cash : 48000;
+        this.cash = typeof data.cash === 'number' ? data.cash : STARTING_CASH;
         this.totalRevenueEarned = data.totalRevenueEarned || 0;
         this.totalExpensesPaid = data.totalExpensesPaid || 0;
         this._lastRecordedDay = data.lastRecordedDay || 0;
