@@ -10,6 +10,8 @@ export class World {
         this.viewMode = 'interior'; // 'interior' | 'building'
         this.lightingMode = 'dusk';
         this.thermalOverlayEnabled = false;
+        this.cableOverlayEnabled = false;
+        this.dynamicDayCycle = false;
         this.showGridAlways = false;
         this.buildGridVisible = false;
         this.buildZoneFilter = null;
@@ -22,18 +24,26 @@ export class World {
         this.facilityGroup = new THREE.Group();
         this.gridOverlayGroup = new THREE.Group();
         this.thermalGroup = new THREE.Group();
+        this.cableOverlayGroup = new THREE.Group();
+        this.thermalParticles = [];
+        this.cablePackets = [];
         this.dataPulses = [];
         this.streetLights = [];
         this.interiorLights = [];
+        this.rainLines = null;
+        this._rainActive = false;
 
         this._initRenderer();
         this._initTextures();
         this._initLighting();
         this._initEnvironment();
+        this._initRainSystem();
         this.scene.add(this.facilityGroup);
         this.scene.add(this.gridOverlayGroup);
         this.scene.add(this.thermalGroup);
+        this.scene.add(this.cableOverlayGroup);
         this.thermalGroup.visible = false;
+        this.cableOverlayGroup.visible = false;
 
         // Initial wing build
         this.rebuildFacility(['main_hall', 'utility_yard'], false);
@@ -995,9 +1005,110 @@ export class World {
         });
     }
 
+    _initRainSystem() {
+        const dropCount = 320;
+        const positions = new Float32Array(dropCount * 6);
+        for (let i = 0; i < dropCount; i++) {
+            const x = (Math.random() - 0.5) * 90;
+            const y = Math.random() * 34;
+            const z = (Math.random() - 0.5) * 90;
+            positions[i * 6 + 0] = x;
+            positions[i * 6 + 1] = y;
+            positions[i * 6 + 2] = z;
+            positions[i * 6 + 3] = x - 0.12;
+            positions[i * 6 + 4] = y - 1.35;
+            positions[i * 6 + 5] = z + 0.08;
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        const mat = new THREE.LineBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.42 });
+        this.rainLines = new THREE.LineSegments(geo, mat);
+        this.rainLines.visible = false;
+        this.scene.add(this.rainLines);
+    }
+
+    setDynamicDayCycle(enabled) {
+        this.dynamicDayCycle = !!enabled;
+        if (!this.dynamicDayCycle) {
+            this.applyLightingMode(this.lightingMode);
+        }
+    }
+
     setThermalOverlay(enabled) {
         this.thermalOverlayEnabled = !!enabled;
         this.thermalGroup.visible = this.thermalOverlayEnabled;
+    }
+
+    setCableOverlay(enabled) {
+        this.cableOverlayEnabled = !!enabled;
+        this.cableOverlayGroup.visible = this.cableOverlayEnabled;
+    }
+
+    updateCableOverlay(buildingList) {
+        if (!this.cableOverlayEnabled) return;
+        while (this.cableOverlayGroup.children.length > 0) {
+            this.cableOverlayGroup.remove(this.cableOverlayGroup.children[0]);
+        }
+        this.cablePackets = [];
+
+        const netSources = buildingList.filter(b => b.typeId === 'network_switch' || b.typeId === 'edge_router');
+        const powerSources = buildingList.filter(b => ['transformer', 'ups_system', 'battery_room', 'generator'].includes(b.typeId));
+        const racks = buildingList.filter(b => b.typeId === 'server_rack' || b.typeId === 'storage_array');
+        const coolers = buildingList.filter(b => b.typeId === 'cooling_unit' || b.typeId === 'liquid_cooling');
+
+        const addRoutedLine = (fromX, fromZ, toX, toZ, y, colorHex, withPacket) => {
+            // Orthogonal Manhattan data-center conduit path
+            const pts = [
+                new THREE.Vector3(fromX, y, fromZ),
+                new THREE.Vector3(fromX, y, toZ),
+                new THREE.Vector3(toX, y, toZ)
+            ];
+            const geo = new THREE.BufferGeometry().setFromPoints(pts);
+            const mat = new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.85 });
+            this.cableOverlayGroup.add(new THREE.Line(geo, mat));
+
+            if (withPacket) {
+                const pkt = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.26, 0.12, 0.26),
+                    new THREE.MeshBasicMaterial({ color: colorHex })
+                );
+                pkt.position.copy(pts[0]);
+                this.cableOverlayGroup.add(pkt);
+                this.cablePackets.push({
+                    mesh: pkt,
+                    pts,
+                    phase: Math.random(),
+                    speed: 0.35 + Math.random() * 0.25
+                });
+            }
+        };
+
+        // Cyan Fiber lines: Switches/Routers -> Server Racks & Storage (or campus fiber entry [0.5, 10])
+        racks.forEach(rack => {
+            let src = null;
+            let bestDist = Infinity;
+            netSources.forEach(ns => {
+                const d = Math.hypot(ns.worldX - rack.worldX, ns.worldZ - rack.worldZ);
+                if (d < bestDist) { bestDist = d; src = ns; }
+            });
+            const fx = src ? src.worldX : 0.5;
+            const fz = src ? src.worldZ : 10.0;
+            addRoutedLine(fx, fz, rack.worldX, rack.worldZ, 2.85, 0x06b6d4, true);
+        });
+
+        // Amber Power bus lines: Transformers/UPS/Generators -> Racks & Coolers
+        const powerLoads = [...racks, ...coolers];
+        powerLoads.forEach(load => {
+            let src = null;
+            let bestDist = Infinity;
+            powerSources.forEach(ps => {
+                const d = Math.hypot(ps.worldX - load.worldX, ps.worldZ - load.worldZ);
+                if (d < bestDist) { bestDist = d; src = ps; }
+            });
+            const fx = src ? src.worldX : -10;
+            const fz = src ? src.worldZ : 11;
+            addRoutedLine(fx, fz, load.worldX, load.worldZ, 0.26, 0xf59e0b, false);
+        });
     }
 
     updateThermalOverlay(buildingList, avgTempC) {
@@ -1005,6 +1116,7 @@ export class World {
         while (this.thermalGroup.children.length > 0) {
             this.thermalGroup.remove(this.thermalGroup.children[0]);
         }
+        this.thermalParticles = [];
 
         buildingList.forEach(b => {
             const isCooling = b.typeId === 'cooling_unit' || b.typeId === 'liquid_cooling';
@@ -1014,14 +1126,56 @@ export class World {
             let color = 0x06b6d4;
             let radius = 3.2;
             if (isHeat) {
-                const heatRatio = Math.min(1, Math.max(0, (avgTempC - 20) / 24));
-                const serverLoad = b.servers ? Math.min(1, b.servers.length / 6) : 0.4;
-                const intensity = Math.max(heatRatio, serverLoad * 0.6);
-                color = intensity > 0.68 ? 0xef4444 : intensity > 0.35 ? 0xf59e0b : 0x10b981;
-                radius = 1.6 + serverLoad * 1.6;
+                const localT = typeof b.localTempC === 'number' ? b.localTempC : avgTempC;
+                color = localT >= 39 ? 0xef4444 : localT >= 31 ? 0xf59e0b : 0x10b981;
+                const serverLoad = b.servers ? Math.min(1, b.servers.length / 6) : 0.35;
+                radius = 1.55 + serverLoad * 1.45;
+
+                // Subtle rising warm exhaust particles above active heated racks
+                if (localT >= 27) {
+                    const p = new THREE.Mesh(
+                        new THREE.BoxGeometry(0.22, 0.22, 0.22),
+                        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72 })
+                    );
+                    p.position.set(b.worldX, 2.8, b.worldZ);
+                    this.thermalGroup.add(p);
+                    this.thermalParticles.push({
+                        mesh: p,
+                        kind: 'heat',
+                        baseX: b.worldX,
+                        baseZ: b.worldZ,
+                        phase: Math.random() * 5
+                    });
+                }
+
+                // Cold-aisle pairing highlight bar if this rack has cold-aisle bonus!
+                if (b.inColdAisle) {
+                    const badgeRing = new THREE.Mesh(
+                        new THREE.RingGeometry(1.02, 1.18, 16),
+                        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
+                    );
+                    badgeRing.rotation.x = -Math.PI / 2;
+                    badgeRing.position.set(b.worldX, 0.19, b.worldZ);
+                    this.thermalGroup.add(badgeRing);
+                }
             } else {
                 color = 0x06b6d4;
-                radius = b.typeId === 'liquid_cooling' ? 5.0 : 3.6;
+                radius = b.typeId === 'liquid_cooling' ? 5.2 : 3.8;
+
+                // Animated expanding cold airflow wave ring around CRAC/Chiller
+                const wave = new THREE.Mesh(
+                    new THREE.RingGeometry(0.8, 1.05, 24),
+                    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+                );
+                wave.rotation.x = -Math.PI / 2;
+                wave.position.set(b.worldX, 0.22, b.worldZ);
+                this.thermalGroup.add(wave);
+                this.thermalParticles.push({
+                    mesh: wave,
+                    kind: 'cool',
+                    maxScale: b.typeId === 'liquid_cooling' ? 4.4 : 3.3,
+                    phase: Math.random() * 4
+                });
             }
 
             const disc = new THREE.Mesh(
@@ -1029,7 +1183,7 @@ export class World {
                 new THREE.MeshBasicMaterial({
                     color,
                     transparent: true,
-                    opacity: 0.32,
+                    opacity: 0.30,
                     depthWrite: false
                 })
             );
@@ -1037,6 +1191,44 @@ export class World {
             disc.position.set(b.worldX, 0.16, b.worldZ);
             this.thermalGroup.add(disc);
         });
+    }
+
+    applyWeatherVisuals(weather, timeOfDay, elapsed) {
+        this._rainActive = Boolean(weather && weather.rainIntensity > 0);
+        if (this.rainLines) {
+            this.rainLines.visible = this._rainActive;
+        }
+
+        if (this.dynamicDayCycle) {
+            // Smooth continuous Day/Night sun arc (0.25 dawn, 0.5 noon, 0.75 dusk, 0.0 midnight)
+            const angle = (timeOfDay - 0.25) * Math.PI * 2;
+            const sunHeight = Math.sin(angle); // -1..1
+            const dayFactor = THREE.MathUtils.clamp((sunHeight + 0.25) / 1.15, 0, 1);
+
+            const nightCol = new THREE.Color(0x070e1c);
+            const dayCol = new THREE.Color(0x8bbde6);
+            const skyCol = nightCol.clone().lerp(dayCol, dayFactor);
+            if (weather && weather.id === 'storm') skyCol.multiplyScalar(0.55);
+            else if (weather && weather.id === 'heatwave') skyCol.lerp(new THREE.Color(0xd99b66), 0.18);
+
+            this.scene.background = skyCol;
+            if (this.scene.fog) this.scene.fog.color.copy(skyCol);
+
+            this.sunLight.position.set(Math.cos(angle) * 46, Math.max(12, sunHeight * 52 + 16), 30);
+            this.sunLight.intensity = 0.65 + dayFactor * 1.45;
+            this.hemiLight.intensity = 0.62 + dayFactor * 0.65;
+            const lampOn = dayFactor < 0.45 ? (1 - dayFactor * 2) * 16 : 0;
+            this.streetLights.forEach(l => { l.intensity = lampOn; });
+        }
+
+        // Subtle lightning flash during thunderstorm
+        if (this._rainActive && Math.sin(elapsed * 2.7) > 0.992 && Math.sin(elapsed * 19.3) > 0.65) {
+            this.hemiLight.intensity = 2.6;
+        } else if (!this.dynamicDayCycle && this._rainActive) {
+            // Restore lighting baseline smoothly
+            const targetHemi = this.lightingMode === 'day' ? 1.05 : this.lightingMode === 'night' ? 0.6 : 0.95;
+            this.hemiLight.intensity += (targetHemi - this.hemiLight.intensity) * 0.15;
+        }
     }
 
     resize() {
@@ -1069,6 +1261,53 @@ export class World {
             p.mesh.position.x = p.minX + (p.maxX - p.minX) * t;
         }
 
+        // Animate 3D cable routing packets
+        if (this.cableOverlayEnabled && this.cablePackets.length > 0) {
+            for (let i = 0; i < this.cablePackets.length; i++) {
+                const pkt = this.cablePackets[i];
+                const t = (elapsed * pkt.speed + pkt.phase) % 1;
+                if (t < 0.5) {
+                    pkt.mesh.position.lerpVectors(pkt.pts[0], pkt.pts[1], t * 2);
+                } else {
+                    pkt.mesh.position.lerpVectors(pkt.pts[1], pkt.pts[2], (t - 0.5) * 2);
+                }
+            }
+        }
+
+        // Animate thermal airflow waves & rising exhaust particles
+        if (this.thermalOverlayEnabled && this.thermalParticles.length > 0) {
+            for (let i = 0; i < this.thermalParticles.length; i++) {
+                const tp = this.thermalParticles[i];
+                if (tp.kind === 'cool') {
+                    const t = (elapsed * 0.65 + tp.phase) % 1;
+                    const s = 0.6 + t * tp.maxScale;
+                    tp.mesh.scale.set(s, s, 1);
+                    tp.mesh.material.opacity = (1 - t) * 0.55;
+                } else {
+                    const t = (elapsed * 0.8 + tp.phase) % 1;
+                    tp.mesh.position.y = 2.6 + t * 2.1;
+                    tp.mesh.material.opacity = (1 - t) * 0.72;
+                }
+            }
+        }
+
+        // Animate 3D storm rain drops
+        if (this._rainActive && this.rainLines) {
+            const posAttr = this.rainLines.geometry.attributes.position;
+            const arr = posAttr.array;
+            const fall = dt * 36;
+            for (let i = 0; i < arr.length; i += 6) {
+                arr[i + 1] -= fall;
+                arr[i + 4] -= fall;
+                if (arr[i + 1] < 0) {
+                    const y = 26 + Math.random() * 10;
+                    arr[i + 1] = y;
+                    arr[i + 4] = y - 1.35;
+                }
+            }
+            posAttr.needsUpdate = true;
+        }
+
         // Blink telecom mast safety beacon
         if (this.mastBeacon) {
             const pulse = 0.6 + 1.8 * (0.5 + 0.5 * Math.sin(elapsed * 3.2));
@@ -1080,3 +1319,4 @@ export class World {
         this.renderer.render(this.scene, camera);
     }
 }
+

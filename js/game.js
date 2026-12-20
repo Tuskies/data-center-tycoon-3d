@@ -21,6 +21,9 @@ import { EmployeeManager } from './employees.js';
 import { CustomerManager } from './customers.js';
 import { ResearchManager } from './research.js';
 import { EventManager } from './events.js';
+import { WeatherManager } from './weather.js';
+import { Staff3DManager } from './staff3d.js';
+import { ProgressionManager } from './progression.js';
 
 export class Game {
     constructor(viewportEl) {
@@ -43,6 +46,7 @@ export class Game {
         // 3D Graphics & Camera
         this.world = new World(viewportEl);
         this.world.applyLightingMode(this.settings.lightingMode || 'dusk');
+        this.world.setDynamicDayCycle(Boolean(this.settings.dynamicDayCycle));
         this.world.setShadowsEnabled(this.settings.shadowsEnabled !== false);
         this.world.setShowGridAlways(Boolean(this.settings.showGridAlways));
 
@@ -59,6 +63,9 @@ export class Game {
         this.customers = new CustomerManager(this);
         this.research = new ResearchManager(this);
         this.events = new EventManager(this);
+        this.weather = new WeatherManager(this);
+        this.progression = new ProgressionManager(this);
+        this.staff3d = new Staff3DManager(this.world.scene, this);
 
         // UI callbacks hooked up by UIManager
         this.onNotify = null;
@@ -103,6 +110,7 @@ export class Game {
         this.selectedBuildingId = null;
 
         this.buildingMgr.clearAll();
+        this.staff3d.clearAll();
         this.servers = new ServerManager(this);
         this.infrastructure = new InfrastructureManager(this);
         this.economy = new EconomyManager(this);
@@ -110,6 +118,8 @@ export class Game {
         this.customers = new CustomerManager(this);
         this.research = new ResearchManager(this);
         this.events = new EventManager(this);
+        this.weather = new WeatherManager(this);
+        this.progression = new ProgressionManager(this);
 
         this.world.rebuildFacility(this.unlockedZones, false);
         this.world.setViewMode('interior');
@@ -117,6 +127,7 @@ export class Game {
 
         // True scratch start: completely empty data hall & outdoor utility pad!
         this.servers.nextServerId = 1;
+        this.servers.refreshClearanceDeals();
 
         // Starter marketplace offers (0 active contracts) & clean Day 0 chart baseline
         this.customers.seedStarterState();
@@ -128,7 +139,7 @@ export class Game {
         if (this.onPlacementModeChanged) this.onPlacementModeChanged(null);
         if (this.onPendingEventChanged) this.onPendingEventChanged(null);
 
-        this.notify('Welcome! You start with an empty hall and $10,000 seed capital. Open Build to place your first Server Rack!', 'success');
+        this.notify('Welcome to v2.0! Empty hall + $10,000 seed capital. Open Build or take a Seed Loan in Finance to start!', 'success');
     }
 
     // ---- Room Expansions (Server Room Construction) ----
@@ -277,6 +288,7 @@ export class Game {
             this.audio.playBuild();
             this.cancelPlacementMode();
             this.selectBuilding(moveId);
+            if (this.world.cableOverlayEnabled) this.world.updateCableOverlay(this.buildingMgr.buildings);
             this.notify(`Relocated ${BUILDINGS[typeId].name}.`, 'info');
             return;
         }
@@ -290,6 +302,7 @@ export class Game {
 
         this.economy.spend(cost, `Built ${BUILDINGS[typeId].name}`);
         const created = this.buildingMgr.addBuilding({ typeId, gx, gz, rotation: rot, level: 1, servers: [] }, true);
+        if (this.world.cableOverlayEnabled) this.world.updateCableOverlay(this.buildingMgr.buildings);
         this.audio.playBuild();
         this.notify(`Installed ${BUILDINGS[typeId].name} (-$${cost.toLocaleString()}).`, 'success');
 
@@ -350,6 +363,7 @@ export class Game {
             });
         }
         this.buildingMgr.removeBuilding(buildingId);
+        if (this.world.cableOverlayEnabled) this.world.updateCableOverlay(this.buildingMgr.buildings);
         this.economy.earn(refund, 'Equipment Sale');
         if (this.selectedBuildingId === buildingId) this.selectBuilding(null);
         this.audio.playDemolish();
@@ -410,6 +424,16 @@ export class Game {
         this.world.setThermalOverlay(next);
         if (next) {
             this.world.updateThermalOverlay(this.buildingMgr.buildings, this.infrastructure.temperatureC);
+        }
+        this.audio.playClick();
+        return next;
+    }
+
+    toggleCableView() {
+        const next = !this.world.cableOverlayEnabled;
+        this.world.setCableOverlay(next);
+        if (next) {
+            this.world.updateCableOverlay(this.buildingMgr.buildings);
         }
         this.audio.playClick();
         return next;
@@ -548,6 +572,7 @@ export class Game {
             });
         }
 
+        this.weather.update(dtDays);
         const serverTotals = this.servers.update(dtDays, this.infrastructure);
         this.infrastructure.update(dtDays, serverTotals);
         this.employees.update(dtDays);
@@ -555,6 +580,7 @@ export class Game {
         this.research.update(dtDays);
         this.events.update(dtDays);
         this.economy.update(dtDays, this.day);
+        this.progression.update(dtDays);
         this._checkStageAdvancement();
     }
 
@@ -566,9 +592,11 @@ export class Game {
             this.stepSimulation(dtDays);
         }
 
-        // Update 3D world, camera, building animations
+        // Update 3D world, camera, walking staff, weather visuals, and building animations
+        this.world.applyWeatherVisuals(this.weather.getCurrent(), this.weather.timeOfDay, elapsed);
         this.world.update(dt, elapsed);
         this.cameraCtrl.update(dt);
+        this.staff3d.update(dt, elapsed);
         this.buildingMgr.updateAnimations(dt, elapsed, {
             isOverheating: this.infrastructure.isOverheating,
             gridOutage: this.infrastructure.gridOutage
@@ -577,7 +605,7 @@ export class Game {
         // Refresh thermal overlay periodically when active
         if (this.world.thermalOverlayEnabled) {
             this._thermalTimer += dt;
-            if (this._thermalTimer >= 1.0) {
+            if (this._thermalTimer >= 1.2) {
                 this._thermalTimer = 0;
                 this.world.updateThermalOverlay(this.buildingMgr.buildings, this.infrastructure.temperatureC);
             }
@@ -605,7 +633,10 @@ export class Game {
         this.settings = { ...this.settings, ...partial };
         this.saveMgr.saveSettings(this.settings);
         this.audio.applySettings(this.settings);
-        this.world.applyLightingMode(this.settings.lightingMode);
+        this.world.setDynamicDayCycle(Boolean(this.settings.dynamicDayCycle));
+        if (!this.settings.dynamicDayCycle) {
+            this.world.applyLightingMode(this.settings.lightingMode);
+        }
         this.world.setShadowsEnabled(this.settings.shadowsEnabled);
         this.world.setShowGridAlways(this.settings.showGridAlways);
     }
@@ -624,7 +655,9 @@ export class Game {
             employeesData: this.employees.serialize(),
             customersData: this.customers.serialize(),
             researchData: this.research.serialize(),
-            eventsData: this.events.serialize()
+            eventsData: this.events.serialize(),
+            weatherData: this.weather.serialize(),
+            progressionData: this.progression.serialize()
         };
     }
 
@@ -652,6 +685,7 @@ export class Game {
             this.globalRegions = state.globalRegions || {};
 
             this.buildingMgr.clearAll();
+            this.staff3d.clearAll();
             this.research.deserialize(state.researchData);
             this.world.rebuildFacility(this.unlockedZones, this.research.has('renewable_energy'));
 
@@ -659,15 +693,16 @@ export class Game {
                 this.buildingMgr.nextId = state.buildingsData.nextId || 1;
                 state.buildingsData.buildings.forEach(b => this.buildingMgr.addBuilding(b, false));
             }
-            if (state.serversData) {
-                this.servers.nextServerId = state.serversData.nextServerId || 1;
-            }
+            this.servers.deserialize(state.serversData);
             this.infrastructure.deserialize(state.infraData);
             this.economy.deserialize(state.economyData);
             this.employees.deserialize(state.employeesData);
             this.customers.deserialize(state.customersData);
             this.events.deserialize(state.eventsData);
+            this.weather.deserialize(state.weatherData);
+            this.progression.deserialize(state.progressionData);
 
+            this.staff3d.syncWithRoster(this.employees.staff);
             this.stepSimulation(0.001);
             if (this.onSelectionChanged) this.onSelectionChanged(null);
             return true;

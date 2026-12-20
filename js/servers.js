@@ -6,6 +6,9 @@ export class ServerManager {
     constructor(game) {
         this.game = game;
         this.nextServerId = 1;
+        this.clearanceDeals = [];
+        this.blueprints = []; // { id, name, slots: [typeId, ...] }
+        this._clearanceTimer = 0;
     }
 
     getMaxSlotsPerRack() {
@@ -217,6 +220,140 @@ export class ServerManager {
         return { ok: true, refund };
     }
 
+    // ---- Used Hardware / Refurbished Clearance Market ----
+    refreshClearanceDeals() {
+        const unlocked = Object.values(SERVER_TYPES).filter(st => this.isServerUnlocked(st.id).ok);
+        if (unlocked.length === 0) return;
+
+        const deals = [];
+        const count = 3;
+        for (let i = 0; i < count; i++) {
+            const st = unlocked[Math.floor(Math.random() * unlocked.length)];
+            const discountPct = 35 + Math.floor(Math.random() * 14); // 35% - 48% off retail
+            const health = 56 + Math.floor(Math.random() * 17);      // 56% - 72% starting health
+            const bonusLv = Math.random() < 0.25 ? 2 : 1;
+            const retail = this.getServerPrice(st.id);
+            const price = Math.max(450, Math.round(retail * (1 - discountPct / 100) * (bonusLv === 2 ? 1.18 : 1.0)));
+
+            deals.push({
+                id: `deal_${Date.now()}_${i}_${Math.floor(Math.random() * 9999)}`,
+                typeId: st.id,
+                name: st.name,
+                shortName: st.shortName,
+                price,
+                retailPrice: retail,
+                discountPct,
+                health,
+                level: bonusLv
+            });
+        }
+        this.clearanceDeals = deals;
+    }
+
+    buyClearanceServer(rackId, dealId) {
+        const rack = this.game.buildingMgr.getById(rackId);
+        if (!rack || rack.typeId !== 'server_rack') return { ok: false, msg: 'Select a Server Rack first.' };
+
+        const maxSlots = this.getMaxSlotsPerRack();
+        if (rack.servers.length >= maxSlots) {
+            return { ok: false, msg: `Rack is full (${maxSlots}/${maxSlots} slots).` };
+        }
+
+        const idx = this.clearanceDeals.findIndex(d => d.id === dealId);
+        if (idx === -1) return { ok: false, msg: 'Clearance lot already sold.' };
+        const deal = this.clearanceDeals[idx];
+
+        if (!this.game.economy.canAfford(deal.price)) {
+            return { ok: false, msg: `Need $${deal.price.toLocaleString()} to purchase refurbished unit.` };
+        }
+
+        this.game.economy.spend(deal.price, 'Clearance Hardware Purchase');
+        this.clearanceDeals.splice(idx, 1);
+
+        const srv = {
+            id: `srv_${this.nextServerId++}`,
+            typeId: deal.typeId,
+            level: deal.level,
+            ramUpgrades: 0,
+            storageUpgrades: 0,
+            health: deal.health,
+            online: true,
+            status: deal.health < 75 ? 'warning' : 'operational',
+            refurbished: true
+        };
+        rack.servers.push(srv);
+        this.game.buildingMgr.syncRackVisuals(rack.mesh, rack);
+        this.game.audio.playPurchase();
+        return { ok: true, server: srv, deal };
+    }
+
+    // ---- Rack Templates / Copy-Paste Blueprints ----
+    saveRackBlueprint(rackId, customName = '') {
+        const rack = this.game.buildingMgr.getById(rackId);
+        if (!rack || rack.typeId !== 'server_rack') return { ok: false, msg: 'Select a valid Server Rack.' };
+        if (rack.servers.length === 0) return { ok: false, msg: 'Cannot save an empty rack as a blueprint.' };
+        if (this.blueprints.length >= 4) return { ok: false, msg: 'Blueprint limit reached (4/4). Delete an older template first.' };
+
+        const slots = rack.servers.map(s => s.typeId);
+        const counts = {};
+        slots.forEach(t => { counts[t] = (counts[t] || 0) + 1; });
+        const autoLabel = Object.entries(counts)
+            .map(([t, n]) => `${n}× ${SERVER_TYPES[t]?.shortName || t}`)
+            .join(' + ');
+
+        const bp = {
+            id: `bp_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+            name: customName.trim() || autoLabel,
+            slots
+        };
+        this.blueprints.push(bp);
+        this.game.audio.playPurchase();
+        return { ok: true, blueprint: bp };
+    }
+
+    deleteBlueprint(bpId) {
+        const idx = this.blueprints.findIndex(b => b.id === bpId);
+        if (idx === -1) return false;
+        this.blueprints.splice(idx, 1);
+        this.game.audio.playClick();
+        return true;
+    }
+
+    getBlueprintDeployPreview(rackId, bpId) {
+        const rack = this.game.buildingMgr.getById(rackId);
+        const bp = this.blueprints.find(b => b.id === bpId);
+        if (!rack || !bp) return { ok: false, count: 0, totalCost: 0 };
+
+        const maxSlots = this.getMaxSlotsPerRack();
+        const freeSlots = Math.max(0, maxSlots - rack.servers.length);
+        const toInstall = bp.slots.slice(0, freeSlots);
+
+        let totalCost = 0;
+        for (let i = 0; i < toInstall.length; i++) {
+            const unlock = this.isServerUnlocked(toInstall[i]);
+            if (!unlock.ok) return { ok: false, count: 0, totalCost: 0, msg: unlock.reason };
+            totalCost += this.getServerPrice(toInstall[i]);
+        }
+        return { ok: toInstall.length > 0, count: toInstall.length, totalCost, toInstall };
+    }
+
+    deployBlueprint(rackId, bpId) {
+        const preview = this.getBlueprintDeployPreview(rackId, bpId);
+        if (!preview.ok) {
+            return { ok: false, msg: preview.msg || 'No empty slots left in this rack.' };
+        }
+        if (!this.game.economy.canAfford(preview.totalCost)) {
+            return { ok: false, msg: `Need $${preview.totalCost.toLocaleString()} to deploy ${preview.count} servers.` };
+        }
+
+        let installed = 0;
+        for (let i = 0; i < preview.toInstall.length; i++) {
+            const res = this.installServer(rackId, preview.toInstall[i]);
+            if (res.ok) installed++;
+        }
+        return { ok: installed > 0, count: installed, totalCost: preview.totalCost };
+    }
+
     getServerEffectiveStats(server, rackLevel = 1) {
         const def = SERVER_TYPES[server.typeId] || SERVER_TYPES.basic;
         const lvMult = 1 + (server.level - 1) * 0.34;
@@ -224,8 +361,10 @@ export class ServerManager {
         const effTech = this.game.research.has('efficient_servers') ? 0.82 : 1.0;
         const liquidBonus = this.game.research.has('liquid_cooling') ? 0.80 : 1.0;
         const aiOpsBoost = this.game.research.has('auto_management') ? 1.15 : 1.0;
-        const staffPerfBoost = 1 + this.game.employees.getBonus('serverPerf');
-        const elecSave = 1 - this.game.employees.getBonus('powerSave');
+        const achPerf = this.game.progression ? this.game.progression.getAchievementPerk('serverPerf') : 0;
+        const achPowerSave = this.game.progression ? this.game.progression.getAchievementPerk('powerSave') : 0;
+        const staffPerfBoost = 1 + this.game.employees.getBonus('serverPerf') + achPerf;
+        const elecSave = 1 - Math.min(0.4, this.game.employees.getBonus('powerSave') + achPowerSave);
 
         const healthFactor = server.online ? Math.max(0.15, server.health / 100) : 0;
         const perfMult = lvMult * rackMult * aiOpsBoost * staffPerfBoost * healthFactor;
@@ -244,8 +383,14 @@ export class ServerManager {
 
     // Called each simulation tick (in game-days fraction dtDays)
     update(dtDays, infraState) {
+        // Rotate used hardware clearance deals every 4 days
+        this._clearanceTimer += dtDays;
+        if (this.clearanceDeals.length === 0 || this._clearanceTimer >= 4.0) {
+            this._clearanceTimer = 0;
+            this.refreshClearanceDeals();
+        }
+
         const racks = this.getRacks();
-        const tempC = infraState.temperatureC;
         const powerDeficit = infraState.isPowerOverloaded || infraState.blackout;
         const itAutoRepairRate = this.game.employees.getBonus('autoRepair') + (this.game.research.has('auto_management') ? 6.5 : 0);
         const coolingWearReduction = 1 - Math.min(0.45, this.game.employees.getBonus('coolingBoost') * 0.4);
@@ -255,6 +400,10 @@ export class ServerManager {
 
         for (let r = 0; r < racks.length; r++) {
             const rack = racks[r];
+            // Use each rack's localized temperature (falling back to hall average)
+            const tempC = typeof rack.localTempC === 'number' ? rack.localTempC : infraState.temperatureC;
+            let rackPower = 0.6;
+            let rackHeat = 0.4;
             let visualsDirty = false;
 
             for (let s = 0; s < rack.servers.length; s++) {
@@ -303,9 +452,14 @@ export class ServerManager {
                 totalStorage += stats.storage;
                 totalPower += stats.power;
                 totalHeat += stats.heat;
+                rackPower += stats.power;
+                rackHeat += stats.heat;
                 totalRevPotential += stats.revenuePotential * throttle;
                 totalMaint += stats.maintenance;
             }
+
+            rack.rackPowerKW = Number(rackPower.toFixed(1));
+            rack.rackHeatKW = Number(rackHeat.toFixed(1));
 
             if (visualsDirty) {
                 this.game.buildingMgr.syncRackVisuals(rack.mesh, rack);
@@ -330,6 +484,19 @@ export class ServerManager {
     }
 
     serialize() {
-        return { nextServerId: this.nextServerId };
+        return {
+            nextServerId: this.nextServerId,
+            blueprints: this.blueprints,
+            clearanceDeals: this.clearanceDeals
+        };
+    }
+
+    deserialize(data) {
+        if (!data) return;
+        this.nextServerId = data.nextServerId || 1;
+        this.blueprints = Array.isArray(data.blueprints) ? data.blueprints : [];
+        this.clearanceDeals = Array.isArray(data.clearanceDeals) ? data.clearanceDeals : [];
+        if (this.clearanceDeals.length === 0) this.refreshClearanceDeals();
     }
 }
+

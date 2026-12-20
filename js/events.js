@@ -267,16 +267,31 @@ export class EventManager {
     triggerRandomEvent() {
         if (this.pendingEvent) return;
         const pool = this._buildEventPool();
-        // Avoid grid outage on Stage 1 very early if player has zero backup yet unless day > 14
-        const filtered = pool.filter(e => !(e.id === 'grid_outage' && this.game.day < 14));
-        const chosen = filtered[Math.floor(Math.random() * filtered.length)];
+        const weather = this.game.weather ? this.game.weather.getCurrent() : { id: 'sunny', outageRiskMult: 1.0 };
+        const hasSoc2 = this.game.progression && this.game.progression.hasCert('iso_soc2');
+
+        // Build weighted candidate list based on weather & certifications
+        const weighted = [];
+        pool.forEach(ev => {
+            if (ev.id === 'grid_outage' && this.game.day < 12) return;
+            let weight = 2;
+            if (ev.id === 'grid_outage') {
+                weight = Math.max(1, Math.round(2 * (weather.outageRiskMult || 1.0)));
+            } else if (ev.id === 'cyber_incident' && hasSoc2) {
+                weight = 1; // SOC2 lowers cyber incident frequency
+            } else if (ev.id === 'cooling_fault' && weather.id === 'heatwave') {
+                weight = 3;
+            }
+            for (let k = 0; k < weight; k++) weighted.push(ev);
+        });
+
+        const chosen = weighted[Math.floor(Math.random() * weighted.length)] || pool[0];
         this.pendingEvent = chosen;
 
         if (chosen.severity === 'danger') this.game.audio.playAlert();
         else if (chosen.severity === 'warning') this.game.audio.playWarning();
         else this.game.audio.playPurchase();
 
-        // Pause auto-tick briefly while modal opens or let user respond immediately
         this.game.onPendingEventChanged && this.game.onPendingEventChanged(chosen);
     }
 

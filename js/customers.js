@@ -1,6 +1,6 @@
 // Data Center Tycoon 3D - Customer Contracts, SLA Monitoring & Demand Marketplace
 
-import { CUSTOMER_CATEGORIES } from './config.js';
+import { CONTRACT_TERM_OPTIONS, CUSTOMER_CATEGORIES, SLA_TIERS } from './config.js';
 
 function randInt(min, max) {
     return Math.floor(min + Math.random() * (max - min + 1));
@@ -161,7 +161,26 @@ export class CustomerManager {
         };
     }
 
-    signContract(offerId) {
+    previewNegotiatedTerms(offer, slaTierId = 'standard', termOptId = 'standard') {
+        const sla = SLA_TIERS[slaTierId] || SLA_TIERS.standard;
+        const term = CONTRACT_TERM_OPTIONS[termOptId] || CONTRACT_TERM_OPTIONS.standard;
+        const minUptime = Math.min(99.65, Number((offer.minUptime + sla.uptimeAdd).toFixed(2)));
+        const dailyPayment = Math.round(offer.dailyPayment * sla.payMult * term.payMult);
+        const durationDays = Math.max(10, Math.round(offer.durationDays * term.durationMult));
+        return {
+            slaTierId: sla.id,
+            slaLabel: sla.label,
+            termOptId: term.id,
+            termLabel: term.label,
+            minUptime,
+            dailyPayment,
+            durationDays,
+            breachPenaltyMult: sla.breachPenaltyMult,
+            cancelFeeMult: term.cancelFeeMult
+        };
+    }
+
+    signContract(offerId, slaTierId = 'standard', termOptId = 'standard') {
         const idx = this.availableOffers.findIndex(o => o.id === offerId);
         if (idx === -1) return { ok: false, msg: 'Contract offer expired.' };
         const offer = this.availableOffers[idx];
@@ -171,12 +190,27 @@ export class CustomerManager {
             return { ok: false, msg: `Insufficient free capacity: ${check.missing.join(', ')}` };
         }
 
+        const terms = this.previewNegotiatedTerms(offer, slaTierId, termOptId);
+
         this.availableOffers.splice(idx, 1);
-        const active = { ...offer, satisfaction: 94, slaMet: true };
+        const active = {
+            ...offer,
+            slaTierId: terms.slaTierId,
+            slaLabel: terms.slaLabel,
+            termOptId: terms.termOptId,
+            minUptime: terms.minUptime,
+            dailyPayment: terms.dailyPayment,
+            durationDays: terms.durationDays,
+            daysRemaining: terms.durationDays,
+            breachPenaltyMult: terms.breachPenaltyMult,
+            cancelFeeMult: terms.cancelFeeMult,
+            satisfaction: 94,
+            slaMet: true
+        };
         this.activeContracts.push(active);
         this.game.economy.earn(active.signingBonus, 'Contract Signing Bonus');
         this.game.audio.playPurchase();
-        this.game.notify(`Signed ${active.companyName}! +$${active.signingBonus.toLocaleString()} signing bonus.`, 'success');
+        this.game.notify(`Signed ${active.companyName} (${terms.slaLabel})! +$${active.signingBonus.toLocaleString()} bonus.`, 'success');
 
         // Refill marketplace slot
         this.availableOffers.push(this.generateOffer(null, false));
@@ -187,23 +221,29 @@ export class CustomerManager {
         const idx = this.activeContracts.findIndex(c => c.id === contractId);
         if (idx === -1) return false;
         const [removed] = this.activeContracts.splice(idx, 1);
-        const penalty = Math.round(removed.dailyPayment * 2);
+        const feeMult = removed.cancelFeeMult || 2.0;
+        const penalty = Math.round(removed.dailyPayment * feeMult);
         this.game.economy.spend(Math.min(this.game.economy.cash, penalty), 'Early Contract Termination');
         this.game.audio.playClick();
-        this.game.notify(`Terminated ${removed.companyName} contract (-$${penalty.toLocaleString()} termination fee).`, 'warning');
+        this.game.notify(`Terminated ${removed.companyName} contract (-$${penalty.toLocaleString()} fee).`, 'warning');
         return true;
     }
 
     getFinancialSummary() {
         const srv = this.game.servers.totals || { compute: 1 };
         const alloc = this.getAllocatedResources();
+        const certBonus = this.game.progression ? this.game.progression.getContractPayoutBonus() : 0;
+        const soc2Bonus = this.game.progression ? this.game.progression.getGovEnterpriseBonus() : 0;
+
         let dailyRevenue = 0;
         let avgSat = 100;
 
         for (let i = 0; i < this.activeContracts.length; i++) {
             const c = this.activeContracts[i];
             const slaFactor = c.slaMet ? (0.85 + 0.15 * (c.satisfaction / 100)) : Math.max(0.25, (c.satisfaction / 100) * 0.65);
-            dailyRevenue += c.dailyPayment * slaFactor;
+            const isHighSec = ['enterprise', 'government', 'ai_corp'].includes(c.categoryId);
+            const prestigeMult = 1 + certBonus + (isHighSec ? soc2Bonus : 0);
+            dailyRevenue += c.dailyPayment * slaFactor * prestigeMult;
         }
         if (this.activeContracts.length > 0) {
             avgSat = this.activeContracts.reduce((acc, c) => acc + c.satisfaction, 0) / this.activeContracts.length;
@@ -236,20 +276,21 @@ export class CustomerManager {
             const c = this.activeContracts[i];
             c.daysRemaining -= dtDays;
 
-            const uptimeOk = infra.uptimePct >= c.minUptime - 0.8;
+            const uptimeOk = infra.uptimePct >= c.minUptime - 0.6;
             const secOk = infra.securityRating >= c.minSecurity;
             c.slaMet = computeOk && ramOk && storageOk && bwOk && uptimeOk && secOk && thermalOk && powerOk;
 
             if (c.slaMet) {
                 c.satisfaction = Math.min(100, c.satisfaction + 4.2 * dtDays);
             } else {
-                const drop = (infra.blackout ? 18 : 7.5) * dtDays;
+                const breachMult = c.breachPenaltyMult || 1.0;
+                const drop = (infra.blackout ? 18 : 7.5) * breachMult * dtDays;
                 c.satisfaction = Math.max(0, c.satisfaction - drop);
             }
 
             if (c.satisfaction <= 12) {
-                // Client churns due to sustained SLA failure!
                 this.activeContracts.splice(i, 1);
+                this.game.economy.adjustCreditScore(-8);
                 this.game.notify(`${c.companyName} cancelled their contract due to repeated SLA breaches!`, 'danger');
                 this.game.audio.playAlert();
                 continue;

@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS = {
     autoSaveIntervalSec: 30,
     shadowsEnabled: true,
     lightingMode: 'dusk', // 'day' | 'dusk' | 'night'
+    dynamicDayCycle: false,
     showGridAlways: false
 };
 

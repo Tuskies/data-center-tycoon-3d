@@ -1,25 +1,29 @@
-// Data Center Tycoon 3D - Complete Management Dashboard UI, Canvas Charts & 3D Inspector
+// Data Center Tycoon 3D - Complete v2.0 Management Dashboard UI, Canvas Charts, Global Network Map & 3D Inspector
 
 import {
+    ACHIEVEMENTS,
     BUILDING_CATEGORIES,
     BUILDINGS,
+    CERTIFICATIONS,
+    CONTRACT_TERM_OPTIONS,
     EMPLOYEE_ROLES,
     FLOOR_ZONES,
     GAME_BUILD_LABEL,
     GAME_STAGES,
     GAME_VERSION,
     GLOBAL_REGIONS,
+    LOAN_PRODUCTS,
     MAX_UPGRADE_LEVEL,
     RESEARCH_TREE,
     SAVE_STORAGE_KEY,
-    SERVER_TYPES
+    SERVER_TYPES,
+    SLA_TIERS
 } from './config.js';
 
 function fmtMoney(n) {
     const abs = Math.abs(n);
     const sign = n < 0 ? '-' : '';
     if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
-    if (abs >= 100_000) return `${sign}$${Math.round(abs).toLocaleString()}`;
     return `${sign}$${Math.round(abs).toLocaleString()}`;
 }
 
@@ -31,6 +35,10 @@ export class UIManager {
         this.buildCategory = 'all';
         this.selectedRackId = null;
         this._lastPanelRenderTime = 0;
+
+        this._drawerPointerDown = false;
+        this._drawerHoverInteractive = false;
+        this._inspectorPointerDown = false;
 
         // DOM References
         this.els = {
@@ -46,6 +54,9 @@ export class UIManager {
             coolRatio: document.getElementById('hud-cool-ratio'),
             uptime: document.getElementById('hud-uptime'),
             customers: document.getElementById('hud-customers'),
+            weather: document.getElementById('hud-weather'),
+            weatherSub: document.getElementById('hud-weather-sub'),
+            weatherChip: document.getElementById('hud-weather-chip'),
             day: document.getElementById('hud-day'),
             stageBtn: document.getElementById('stage-badge-btn'),
             activeEventsBar: document.getElementById('active-events-bar'),
@@ -59,6 +70,7 @@ export class UIManager {
             placementItemMeta: document.getElementById('placement-item-meta'),
             viewModeLabel: document.getElementById('label-view-mode'),
             thermalBtn: document.getElementById('btn-thermal-toggle'),
+            cableBtn: document.getElementById('btn-cable-toggle'),
             toasts: document.getElementById('toast-container'),
             modalBackdrop: document.getElementById('modal-backdrop'),
             modalBox: document.getElementById('modal-box')
@@ -99,6 +111,10 @@ export class UIManager {
         });
 
         this.els.stageBtn.addEventListener('click', () => this.openTab('overview'));
+        if (this.els.weatherChip) {
+            this.els.weatherChip.style.cursor = 'pointer';
+            this.els.weatherChip.addEventListener('click', () => this.openTab('power'));
+        }
 
         // Speed buttons
         document.querySelectorAll('.speed-btn').forEach(btn => {
@@ -114,7 +130,7 @@ export class UIManager {
             const modes = ['dusk', 'day', 'night'];
             const idx = (modes.indexOf(this.game.settings.lightingMode) + 1) % modes.length;
             const next = modes[idx];
-            this.game.updateSettings({ lightingMode: next });
+            this.game.updateSettings({ lightingMode: next, dynamicDayCycle: false });
             this.showToast(`Lighting mode: ${next.toUpperCase()}`, 'info');
             if (this.activeTab === 'settings') this.renderActivePanel(true);
         });
@@ -148,15 +164,18 @@ export class UIManager {
             this.els.thermalBtn.classList.toggle('active', on);
         });
 
+        if (this.els.cableBtn) {
+            this.els.cableBtn.addEventListener('click', () => {
+                const on = this.game.toggleCableView();
+                this.els.cableBtn.classList.toggle('active', on);
+            });
+        }
+
         // Placement banner buttons
         document.getElementById('btn-rotate-ghost').addEventListener('click', () => this.game.rotatePlacement());
         document.getElementById('btn-cancel-ghost').addEventListener('click', () => this.game.cancelPlacementMode());
 
-        // Delegated clicks inside drawer body & inspector + interaction guards so auto-refreshes NEVER drop clicks!
-        this._drawerPointerDown = false;
-        this._drawerHoverInteractive = false;
-        this._inspectorPointerDown = false;
-
+        // Click-protection guards so periodic refreshes NEVER drop clicks
         this.els.drawerBody.addEventListener('pointerdown', () => { this._drawerPointerDown = true; });
         window.addEventListener('pointerup', () => {
             this._drawerPointerDown = false;
@@ -203,13 +222,14 @@ export class UIManager {
         const titles = {
             overview: 'Operations Overview',
             build: 'Build & Construction',
-            servers: 'Server Hardware Management',
-            infrastructure: 'Infrastructure & Global Regions',
-            power: 'Power & Cooling Simulation',
-            employees: 'Employees & Operations Staff',
-            customers: 'Customer Contracts & SLAs',
+            servers: 'Servers, Clearance & Blueprints',
+            infrastructure: 'Infrastructure & Global Cloud Map',
+            power: 'Power, Cooling & Weather',
+            employees: 'Employees & 3D Operations Staff',
+            customers: 'Customer Contracts & SLA Bidding',
             research: 'Technology Research Tree',
-            finances: 'Corporate Finances',
+            finances: 'Corporate Finances & Bank Loans',
+            empire: 'Certifications, Rivals & Trophies',
             statistics: 'Live Telemetry & Charts',
             settings: 'Settings & Save Management'
         };
@@ -244,12 +264,13 @@ export class UIManager {
             : `${zoneLabel} · ${fmtMoney(info.cost)} · Click 3D floor to place`;
     }
 
-    // ---- Top Telemetry Strip Update (Smoothly called every frame / throttled) ----
+    // ---- Top Telemetry Strip Update ----
     updateTopTelemetry() {
         const econ = this.game.economy;
         const infra = this.game.infrastructure;
         const srv = this.game.servers.totals || { counts: { total: 0 }, rackCount: 0 };
         const stageDef = GAME_STAGES[this.game.stage - 1] || GAME_STAGES[0];
+        const weather = this.game.weather ? this.game.weather.getCurrent() : { name: 'Clear & Sunny', tone: 'good' };
 
         this.els.stageBtn.textContent = `Stage ${this.game.stage} · ${stageDef.title}`;
         this.els.cash.textContent = fmtMoney(econ.cash);
@@ -269,12 +290,21 @@ export class UIManager {
         this.els.powerChip.className = `metric-chip ${infra.isPowerOverloaded || infra.blackout ? 'state-crit' : pPct > 84 ? 'state-warn' : ''}`;
 
         this.els.temp.textContent = `${infra.temperatureC.toFixed(1)}°C`;
-        this.els.coolRatio.textContent = infra.isCriticalTemp ? 'CRITICAL' : infra.isOverheating ? 'Overheating' : 'Optimal';
+        const aisleSub = infra.aisleEfficiencyBonusPct > 0 ? `Aisle +${infra.aisleEfficiencyBonusPct}%` : 'Optimal';
+        this.els.coolRatio.textContent = infra.isCriticalTemp ? 'CRITICAL' : infra.isOverheating ? 'Hot Rack!' : aisleSub;
         this.els.tempChip.className = `metric-chip ${infra.isCriticalTemp ? 'state-crit' : infra.isOverheating ? 'state-warn' : ''}`;
 
         this.els.uptime.textContent = `${infra.uptimePct.toFixed(2)}%`;
         this.els.uptime.className = `metric-value ${infra.uptimePct < 96 ? 'metric-crit' : infra.uptimePct < 98.5 ? 'metric-warn' : 'metric-good'}`;
         this.els.customers.textContent = `${this.game.customers.activeContracts.length} client${this.game.customers.activeContracts.length === 1 ? '' : 's'}`;
+
+        if (this.els.weather) {
+            this.els.weather.textContent = weather.name;
+            const rank = this.game.progression ? this.game.progression.lastKnownRank : 7;
+            this.els.weatherSub.textContent = `Rank #${rank} · PUE ${infra.pue.toFixed(2)}`;
+            this.els.weatherChip.className = `metric-chip ${weather.tone === 'crit' ? 'state-crit' : weather.tone === 'warn' ? 'state-warn' : ''}`;
+        }
+
         this.els.day.textContent = `Day ${Math.floor(this.game.day)}`;
 
         // Active events ribbon
@@ -288,7 +318,7 @@ export class UIManager {
         }
     }
 
-    // ---- Floating 3D Selection Inspector ----
+    // ---- Floating 3D Selection Inspector (with Rack-Level Thermal & Power Diagnostics!) ----
     renderInspector(building) {
         if (!building) {
             this.els.inspector.classList.add('hidden');
@@ -303,12 +333,23 @@ export class UIManager {
         let rackExtra = '';
         if (building.typeId === 'server_rack') {
             const dots = building.servers.map(s => `<span class="status-dot ${s.status}" title="${SERVER_TYPES[s.typeId]?.name} (${s.status})"></span>`).join('');
+            const localT = typeof building.localTempC === 'number' ? building.localTempC : this.game.infrastructure.temperatureC;
+            const tempTone = localT >= 40 ? 'crit' : localT >= 32 ? 'warn' : 'good';
             rackExtra = `
+                <div class="specs-row">
+                    <span class="spec-pill ${tempTone}">Rack Temp: ${localT.toFixed(1)}°C</span>
+                    <span class="spec-pill ${building.inColdAisle ? 'info' : ''}">${building.inColdAisle ? 'Cold-Aisle Active' : 'Standard Aisle'}</span>
+                    <span class="spec-pill">Load: ${(building.rackPowerKW || 0.6).toFixed(1)} kW</span>
+                    <span class="spec-pill">Heat: ${(building.rackHeatKW || 0.4).toFixed(1)} kW</span>
+                </div>
                 <div class="card-row">
                     <span style="color:var(--text-secondary);font-size:11.5px;">Servers (${building.servers.length}/${maxSlots})</span>
                     <div style="display:flex;gap:4px;align-items:center;">${dots || '<span style="color:var(--text-muted);font-size:11px;">Empty Rack</span>'}</div>
                 </div>
-                <button class="btn btn-cyan btn-full" data-insp-action="manage-rack" data-id="${building.id}">Manage Installed Servers</button>
+                <div style="display:flex;gap:6px;">
+                    <button class="btn btn-cyan btn-sm" style="flex:1;" data-insp-action="manage-rack" data-id="${building.id}">Manage Servers</button>
+                    ${building.servers.length > 0 ? `<button class="btn btn-secondary btn-sm" data-insp-action="save-bp" data-id="${building.id}">Save Blueprint</button>` : ''}
+                </div>
             `;
         }
 
@@ -327,7 +368,7 @@ export class UIManager {
             </div>
             <div class="specs-row">
                 <span class="spec-pill info">${def.capacityLabel}</span>
-                <span class="spec-pill">Power: ${(def.powerDraw * (1 + (building.level - 1) * 0.14)).toFixed(1)} kW</span>
+                <span class="spec-pill">Base: ${(def.powerDraw * (1 + (building.level - 1) * 0.14)).toFixed(1)} kW</span>
                 <span class="spec-pill">Maint: ${fmtMoney(def.maintenance * (1 + (building.level - 1) * 0.22))}/d</span>
             </div>
             ${rackExtra}
@@ -356,11 +397,15 @@ export class UIManager {
         } else if (action === 'manage-rack') {
             this.selectedRackId = id;
             this.openTab('servers');
+        } else if (action === 'save-bp') {
+            const res = this.game.servers.saveRackBlueprint(id);
+            this.showToast(res.ok ? `Saved Blueprint: ${res.blueprint.name}` : res.msg, res.ok ? 'success' : 'warning');
+            if (this.activeTab === 'servers') this.renderActivePanel(false);
         } else if (action === 'upgrade') {
             const res = this.game.upgradeBuilding(id);
             if (!res.ok) this.showToast(res.msg, 'warning');
             this.renderInspector(this.game.buildingMgr.getById(id));
-            this.renderActivePanel(true);
+            this.renderActivePanel(false);
         } else if (action === 'repair') {
             const res = this.game.repairBuilding(id);
             if (!res.ok) this.showToast(res.msg, 'warning');
@@ -371,15 +416,21 @@ export class UIManager {
             this.game.focusBuilding(id);
         } else if (action === 'sell') {
             this.game.sellBuilding(id);
-            this.renderActivePanel(true);
+            this.renderActivePanel(false);
         }
     }
 
     // ---- Periodic UI Refresh Loop ----
     tickUI(nowMs) {
         this.updateTopTelemetry();
+
+        // Keep Global Network Map subsea fiber pulse animating smoothly while Infra tab is open
+        if (this.drawerOpen && this.activeTab === 'infrastructure') {
+            const mapCanvas = this.els.drawerBody.querySelector('canvas[data-chart="worldmap"]');
+            if (mapCanvas) this._drawWorldMap(mapCanvas, nowMs * 0.001);
+        }
+
         if (!this.drawerOpen) return;
-        // Skip periodic full-panel rebuilds when paused, on static panels, or while pointer is hovering/clicking controls!
         if (this.game.speed === 0) return;
         if (this.activeTab === 'settings' || this.activeTab === 'build') return;
         if (this._drawerPointerDown || this._drawerHoverInteractive) return;
@@ -408,6 +459,7 @@ export class UIManager {
             case 'customers': html = this._renderCustomers(); break;
             case 'research': html = this._renderResearch(); break;
             case 'finances': html = this._renderFinances(); break;
+            case 'empire': html = this._renderEmpire(); break;
             case 'statistics': html = this._renderStatistics(); break;
             case 'settings': html = this._renderSettings(); break;
         }
@@ -415,7 +467,6 @@ export class UIManager {
         this.els.drawerBody.innerHTML = html;
         if (!forceResetScroll) this.els.drawerBody.scrollTop = scrollTop;
 
-        // Draw Canvas charts if present in active panel
         this._drawVisibleCharts();
     }
 
@@ -429,13 +480,19 @@ export class UIManager {
         const custSum = this.game.customers.getFinancialSummary();
         const stageDef = GAME_STAGES[this.game.stage - 1];
         const nextStatus = this.game.getNextStageStatus();
+        const lb = this.game.progression.getLeaderboard();
 
         const alerts = [];
         if (infra.blackout) alerts.push(`<div class="spec-pill crit">BLACKOUT: Backup power exhausted!</div>`);
-        else if (infra.isPowerOverloaded) alerts.push(`<div class="spec-pill crit">Power Overload: Add Grid Capacity or Transformers</div>`);
-        if (infra.isCriticalTemp) alerts.push(`<div class="spec-pill crit">Critical Heat (${infra.temperatureC.toFixed(1)}°C): Add Cooling!</div>`);
-        else if (infra.isOverheating) alerts.push(`<div class="spec-pill warn">Warm Hall (${infra.temperatureC.toFixed(1)}°C): Add CRAC Units</div>`);
-        if (srv.counts.critical > 0) alerts.push(`<div class="spec-pill crit">${srv.counts.critical} servers in Critical state</div>`);
+        else if (infra.isPowerOverloaded) alerts.push(`<div class="spec-pill crit">Power Overload: Expand Grid or Transformers</div>`);
+        if (infra.isCriticalTemp) alerts.push(`<div class="spec-pill crit">Critical Heat (Peak ${infra.hottestRackTempC.toFixed(1)}°C)</div>`);
+        else if (infra.isOverheating) alerts.push(`<div class="spec-pill warn">Warm Rack (${infra.hottestRackTempC.toFixed(1)}°C)</div>`);
+        if (srv.counts.critical > 0) alerts.push(`<div class="spec-pill crit">${srv.counts.critical} Critical Servers</div>`);
+
+        const claimableCerts = CERTIFICATIONS.filter(c => !this.game.progression.hasCert(c.id) && this.game.progression.checkCertEligibility(c.id));
+        if (claimableCerts.length > 0) {
+            alerts.push(`<div class="spec-pill info">Ready to Certify: ${claimableCerts[0].name} (Empire tab)</div>`);
+        }
 
         let progressionHtml = '';
         if (nextStatus) {
@@ -461,7 +518,7 @@ export class UIManager {
             progressionHtml = `
                 <div class="card">
                     <div class="card-title" style="color:var(--status-good);">Stage 5 Achieved — Global Cloud Titan</div>
-                    <div class="card-desc">You operate an international data center empire. Keep scaling regional hubs, AI clusters, and enterprise SLAs!</div>
+                    <div class="card-desc">Operate global hubs, claim Tier IV certification, and capture #1 Market Share!</div>
                 </div>
             `;
         }
@@ -469,10 +526,10 @@ export class UIManager {
         const startupBanner = srv.counts.total === 0 ? `
             <div class="card" style="border-color:rgba(56,189,248,0.45);background:rgba(14,165,233,0.08);">
                 <div class="card-title" style="color:var(--accent-sky);">Getting Started (From Scratch)</div>
-                <div class="card-desc">Your data hall is completely empty! Build your empire step by step:</div>
+                <div class="card-desc">Empty hall + $10,000 seed capital (or grab a Seed Loan in Finance):</div>
                 <div class="checklist-item ${srv.rackCount > 0 ? 'met' : 'unmet'}"><span>${srv.rackCount > 0 ? '✓' : '1.'} Open <strong>Build</strong> &amp; place your first Server Rack ($2,800)</span></div>
-                <div class="checklist-item ${srv.counts.total > 0 ? 'met' : 'unmet'}"><span>${srv.counts.total > 0 ? '✓' : '2.'} Open <strong>Servers</strong> &amp; install 1–2 Basic Servers ($1,200 ea)</span></div>
-                <div class="checklist-item ${this.game.customers.activeContracts.length > 0 ? 'met' : 'unmet'}"><span>${this.game.customers.activeContracts.length > 0 ? '✓' : '3.'} Open <strong>Clients</strong> &amp; sign your first hosting contract!</span></div>
+                <div class="checklist-item ${srv.counts.total > 0 ? 'met' : 'unmet'}"><span>${srv.counts.total > 0 ? '✓' : '2.'} Open <strong>Servers</strong> &amp; install new or Clearance servers</span></div>
+                <div class="checklist-item ${this.game.customers.activeContracts.length > 0 ? 'met' : 'unmet'}"><span>${this.game.customers.activeContracts.length > 0 ? '✓' : '3.'} Open <strong>Clients</strong> &amp; sign or negotiate your first SLA!</span></div>
             </div>
         ` : '';
 
@@ -482,9 +539,9 @@ export class UIManager {
                 <div class="card-row">
                     <div>
                         <div class="card-title">${this.game.companyName}</div>
-                        <div class="card-desc">Stage ${this.game.stage}: ${stageDef.title} · Valuation ${fmtMoney(econ.companyValuation)}</div>
+                        <div class="card-desc">Stage ${this.game.stage}: ${stageDef.title} · Rank #${lb.playerRank} (${lb.playerSharePct}% share)</div>
                     </div>
-                    <span class="spec-pill info">Day ${Math.floor(this.game.day)}</span>
+                    <span class="spec-pill info">${fmtMoney(econ.companyValuation)}</span>
                 </div>
                 ${alerts.length ? `<div class="specs-row">${alerts.join('')}</div>` : '<div class="spec-pill good" style="align-self:flex-start;">All Facility Systems Nominal</div>'}
             </div>
@@ -496,9 +553,9 @@ export class UIManager {
                     <div class="sub">Rev ${fmtMoney(econ.dailyRevenue)} · Exp ${fmtMoney(econ.dailyExpenses)}</div>
                 </div>
                 <div class="kpi-card">
-                    <div class="label">Compute & Util.</div>
+                    <div class="label">Compute &amp; Aisle</div>
                     <div class="val">${Math.round(srv.compute)} CU</div>
-                    <div class="sub">${custSum.utilizationPct}% allocated · ${infra.networkGbps} Gbps</div>
+                    <div class="sub">${custSum.utilizationPct}% used · Aisle +${infra.aisleEfficiencyBonusPct}%</div>
                 </div>
                 <div class="kpi-card">
                     <div class="label">Fleet Health</div>
@@ -506,9 +563,9 @@ export class UIManager {
                     <div class="sub">${srv.counts.warning} warn · ${srv.counts.critical} crit · ${srv.counts.offline} off</div>
                 </div>
                 <div class="kpi-card">
-                    <div class="label">Client SLA Avg</div>
-                    <div class="val">${custSum.avgSatisfaction}%</div>
-                    <div class="sub">${this.game.customers.activeContracts.length} contracts · Sec ${infra.securityRating}/100</div>
+                    <div class="label">Credit &amp; Certs</div>
+                    <div class="val">${Math.round(econ.creditScore)} ${econ.getCreditGrade().grade}</div>
+                    <div class="sub">${this.game.progression.earnedCertIds.length}/${CERTIFICATIONS.length} certs · ${this.game.progression.unlockedAchievements.length}/${ACHIEVEMENTS.length} trophies</div>
                 </div>
             </div>
 
@@ -528,8 +585,8 @@ export class UIManager {
             <div class="panel-section-title">Quick Actions</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
                 <button class="btn btn-primary" data-action="goto-tab" data-tab="build">+ Build Equipment</button>
-                <button class="btn btn-cyan" data-action="goto-tab" data-tab="servers">Manage Servers</button>
-                <button class="btn btn-secondary" data-action="goto-tab" data-tab="customers">Sign Contracts</button>
+                <button class="btn btn-cyan" data-action="goto-tab" data-tab="servers">Servers &amp; Deals</button>
+                <button class="btn btn-secondary" data-action="goto-tab" data-tab="empire">Empire &amp; Certs</button>
                 <button class="btn btn-secondary" data-action="trigger-event">Simulate Event</button>
             </div>
         `;
@@ -543,7 +600,6 @@ export class UIManager {
             `<button class="filter-pill ${this.buildCategory === c.id ? 'active' : ''}" data-action="build-cat" data-cat="${c.id}">${c.label}</button>`
         ).join('');
 
-        // Server Room Wing Expansions
         const expansions = Object.values(FLOOR_ZONES).filter(z => !z.unlockedByDefault);
         const expHtml = (this.buildCategory === 'all' || this.buildCategory === 'facility') ? `
             <div class="panel-section-title">Server Room Expansions</div>
@@ -596,14 +652,17 @@ export class UIManager {
 
         return `
             <div class="filter-bar">${cats}</div>
+            <div class="card" style="padding:8px 10px;">
+                <div class="card-desc"><strong>Layout Tip:</strong> Face Server Racks front-to-front across a 1–2 tile aisle (use <strong>[R]</strong>) or pair rows near CRAC cooling units for up to <strong>+20% Cold-Aisle Cooling Efficiency</strong>!</div>
+            </div>
             ${expHtml}
-            <div class="panel-section-title">Equipment & Infrastructure Catalog</div>
+            <div class="panel-section-title">Equipment &amp; Infrastructure Catalog</div>
             ${itemsHtml}
         `;
     }
 
     // =========================================================================
-    // 3. SERVERS PANEL
+    // 3. SERVERS, CLEARANCE MARKET & RACK BLUEPRINTS PANEL
     // =========================================================================
     _renderServers() {
         const racks = this.game.servers.getRacks();
@@ -614,8 +673,8 @@ export class UIManager {
             return `
                 <div class="card">
                     <div class="card-title">No Server Racks Installed</div>
-                    <div class="card-desc">Place at least one 42U Server Rack inside your Server Hall to begin installing compute, GPU, storage, and AI servers.</div>
-                    <button class="btn btn-primary" data-action="place-building" data-type="server_rack">Build Server Rack</button>
+                    <div class="card-desc">Place at least one 42U Server Rack inside your Server Hall to install retail or discounted refurbished servers.</div>
+                    <button class="btn btn-primary" data-action="place-building" data-type="server_rack">Build Server Rack ($2,800)</button>
                 </div>
             `;
         }
@@ -624,6 +683,8 @@ export class UIManager {
             this.selectedRackId = racks[0].id;
         }
         const activeRack = racks.find(r => r.id === this.selectedRackId) || racks[0];
+        const rackTemp = typeof activeRack.localTempC === 'number' ? activeRack.localTempC : this.game.infrastructure.temperatureC;
+        const tempTone = rackTemp >= 40 ? 'crit' : rackTemp >= 32 ? 'warn' : 'good';
 
         const rackTabs = racks.map((r, idx) => `
             <button class="filter-pill ${r.id === activeRack.id ? 'active' : ''}" data-action="select-rack" data-id="${r.id}">
@@ -632,7 +693,7 @@ export class UIManager {
         `).join('');
 
         const installedHtml = activeRack.servers.length === 0
-            ? `<div class="card-desc" style="padding:8px 0;">This rack is empty. Install servers from the catalog below.</div>`
+            ? `<div class="card-desc" style="padding:6px 0;">This rack is empty. Install new servers, deploy a saved Blueprint, or grab a refurbished Clearance deal below.</div>`
             : activeRack.servers.map((s, idx) => {
                 const def = SERVER_TYPES[s.typeId] || SERVER_TYPES.basic;
                 const stats = this.game.servers.getServerEffectiveStats(s, activeRack.level);
@@ -645,13 +706,13 @@ export class UIManager {
                         <div class="card-row">
                             <div style="display:flex;align-items:center;gap:7px;">
                                 <span class="status-dot ${s.status}"></span>
-                                <strong style="font-size:12.5px;">Slot ${idx + 1}: ${def.shortName} Lv.${s.level}</strong>
+                                <strong style="font-size:12.5px;">Slot ${idx + 1}: ${def.shortName} Lv.${s.level}${s.refurbished ? ' (Refurb)' : ''}</strong>
                             </div>
                             <span class="spec-pill ${s.status === 'operational' ? 'good' : s.status === 'warning' ? 'warn' : s.status === 'critical' ? 'crit' : ''}">${s.status.toUpperCase()} · ${Math.round(s.health)}%</span>
                         </div>
                         <div class="specs-row">
                             <span class="spec-pill info">${Math.round(stats.compute)} CU</span>
-                            <span class="spec-pill">${Math.round(stats.ram)} GB RAM</span>
+                            <span class="spec-pill">${Math.round(stats.ram)} GB</span>
                             <span class="spec-pill">${Math.round(stats.storage)} TB</span>
                             <span class="spec-pill">${stats.power.toFixed(1)} kW</span>
                             <span class="spec-pill good">~${fmtMoney(stats.revenuePotential)}/d</span>
@@ -672,10 +733,52 @@ export class UIManager {
                 `;
             }).join('');
 
+        // Blueprints section
+        const bps = this.game.servers.blueprints || [];
+        const bpHtml = bps.length === 0
+            ? `<div class="card-desc">No rack templates saved yet. Configure a rack and click <strong>Save Blueprint</strong> to copy-paste loadouts onto future racks in one click!</div>`
+            : bps.map(bp => {
+                const prev = this.game.servers.getBlueprintDeployPreview(activeRack.id, bp.id);
+                const canDeploy = prev.ok && this.game.economy.canAfford(prev.totalCost);
+                return `
+                    <div class="card-row" style="padding:6px 0;border-bottom:1px solid var(--border-subtle);">
+                        <div>
+                            <div style="font-weight:600;font-size:12px;">${bp.name}</div>
+                            <div style="font-size:10.5px;color:var(--text-secondary);">${bp.slots.length} slots template</div>
+                        </div>
+                        <div style="display:flex;gap:5px;">
+                            <button class="btn btn-cyan btn-sm" data-action="deploy-bp" data-rack="${activeRack.id}" data-bp="${bp.id}" ${canDeploy ? '' : 'disabled'}>
+                                ${prev.ok ? `Deploy +${prev.count} (${fmtMoney(prev.totalCost)})` : 'Full'}
+                            </button>
+                            <button class="btn btn-danger btn-sm" data-action="del-bp" data-bp="${bp.id}">✕</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+        // Used Hardware / Refurbished Clearance Market
+        const deals = this.game.servers.clearanceDeals || [];
+        const rackFull = activeRack.servers.length >= maxSlots;
+        const clearanceHtml = deals.length === 0
+            ? `<div class="card-desc">All current clearance lots sold out. Refreshing soon!</div>`
+            : deals.map(d => {
+                const afford = this.game.economy.canAfford(d.price);
+                return `
+                    <div class="card-row" style="padding:7px 0;border-bottom:1px solid var(--border-subtle);">
+                        <div>
+                            <div style="font-weight:650;font-size:12px;">${d.shortName} Lv.${d.level} <span class="spec-pill good">-${d.discountPct}%</span></div>
+                            <div style="font-size:10.5px;color:var(--status-warn);">Refurbished · ${d.health}% Health · Retail ${fmtMoney(d.retailPrice)}</div>
+                        </div>
+                        <button class="btn btn-success btn-sm" data-action="buy-clearance" data-rack="${activeRack.id}" data-deal="${d.id}" ${!rackFull && afford ? '' : 'disabled'}>
+                            ${rackFull ? 'Full' : `Buy ${fmtMoney(d.price)}`}
+                        </button>
+                    </div>
+                `;
+            }).join('');
+
         const catalogHtml = Object.values(SERVER_TYPES).map(st => {
             const unlock = this.game.servers.isServerUnlocked(st.id);
             const price = this.game.servers.getServerPrice(st.id);
-            const rackFull = activeRack.servers.length >= maxSlots;
             const afford = this.game.economy.canAfford(price);
 
             return `
@@ -689,7 +792,7 @@ export class UIManager {
                         <span class="spec-pill info">${st.compute} CU</span>
                         <span class="spec-pill">${st.ram} GB</span>
                         <span class="spec-pill">${st.storage} TB</span>
-                        <span class="spec-pill">${st.power} kW / ${st.heat} kW Heat</span>
+                        <span class="spec-pill">${st.power} kW / ${st.heat} kW</span>
                         <span class="spec-pill good">~${fmtMoney(st.baseRevenue)}/d</span>
                     </div>
                     <div style="display:flex;gap:6px;">
@@ -709,10 +812,10 @@ export class UIManager {
                     <button class="btn btn-success btn-sm" data-action="repair-all-srv">Repair All</button>
                 </div>
                 <div class="specs-row">
-                    <span class="spec-pill good"><span class="status-dot operational"></span> ${srvTotals.counts.operational} Operational</span>
-                    <span class="spec-pill warn"><span class="status-dot warning"></span> ${srvTotals.counts.warning} Warning</span>
-                    <span class="spec-pill crit"><span class="status-dot critical"></span> ${srvTotals.counts.critical} Critical</span>
-                    <span class="spec-pill"><span class="status-dot offline"></span> ${srvTotals.counts.offline} Offline</span>
+                    <span class="spec-pill good"><span class="status-dot operational"></span> ${srvTotals.counts.operational} OK</span>
+                    <span class="spec-pill warn"><span class="status-dot warning"></span> ${srvTotals.counts.warning} Warn</span>
+                    <span class="spec-pill crit"><span class="status-dot critical"></span> ${srvTotals.counts.critical} Crit</span>
+                    <span class="spec-pill"><span class="status-dot offline"></span> ${srvTotals.counts.offline} Off</span>
                 </div>
             </div>
 
@@ -724,80 +827,111 @@ export class UIManager {
 
             <div class="card">
                 <div class="card-row">
-                    <span class="card-title">Installed Blades (${activeRack.servers.length} / ${maxSlots})</span>
-                    <span class="spec-pill info">Rack Lv.${activeRack.level}</span>
+                    <span class="card-title">Rack Diagnostics (${activeRack.servers.length}/${maxSlots})</span>
+                    <span class="spec-pill ${tempTone}">${rackTemp.toFixed(1)}°C</span>
                 </div>
-                <div style="display:flex;flex-direction:column;gap:7px;">${installedHtml}</div>
+                <div class="specs-row">
+                    <span class="spec-pill ${activeRack.inColdAisle ? 'info' : ''}">${activeRack.inColdAisle ? 'Cold-Aisle Cooled' : 'Standard Aisle'}</span>
+                    <span class="spec-pill">Power: ${(activeRack.rackPowerKW || 0.6).toFixed(1)} kW</span>
+                    <span class="spec-pill">Heat: ${(activeRack.rackHeatKW || 0.4).toFixed(1)} kW</span>
+                    <span class="spec-pill">Rack Lv.${activeRack.level}</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:6px;">${installedHtml}</div>
             </div>
 
-            <div class="panel-section-title">Server Hardware Catalog</div>
+            <div class="card">
+                <div class="card-row">
+                    <span class="card-title">Rack Blueprints (${bps.length}/4)</span>
+                    <button class="btn btn-secondary btn-sm" data-action="save-bp" data-rack="${activeRack.id}" ${activeRack.servers.length > 0 && bps.length < 4 ? '' : 'disabled'}>Save This Rack</button>
+                </div>
+                ${bpHtml}
+            </div>
+
+            <div class="card">
+                <div class="card-row">
+                    <span class="card-title">Refurbished Clearance Market</span>
+                    <button class="btn btn-secondary btn-sm" data-action="refresh-clearance">Refresh Lots</button>
+                </div>
+                <div class="card-desc">Discounted used servers (35–48% off) with partial wear. Pair with IT Technicians to repair!</div>
+                ${clearanceHtml}
+            </div>
+
+            <div class="panel-section-title">Brand-New Server Catalog</div>
             ${catalogHtml}
         `;
     }
 
     // =========================================================================
-    // 4. INFRASTRUCTURE & GLOBAL REGIONS PANEL
+    // 4. INFRASTRUCTURE & INTERACTIVE GLOBAL NETWORK MAP PANEL
     // =========================================================================
     _renderInfrastructure() {
         const bldgs = this.game.buildingMgr.buildings;
         const globalTotals = this.game.getGlobalRegionTotals();
 
         const globalHtml = `
-            <div class="panel-section-title">
-                <span>Global Regional Data Centers (Stage 4+)</span>
-                <span class="spec-pill info">${globalTotals.count} / ${GLOBAL_REGIONS.length} Active</span>
-            </div>
-            ${this.game.stage < 4 ? `
-                <div class="card">
-                    <div class="card-desc">Reach <strong>Stage 4 (Hyperscale Data Center)</strong> to launch international data centers across North America, Europe, Asia-Pacific, South America, and the Middle East!</div>
+            <div class="chart-card">
+                <div class="chart-header">
+                    <span class="card-title" style="font-size:12px;">Global Cloud Subsea Network</span>
+                    <span class="spec-pill info">${globalTotals.count} / ${GLOBAL_REGIONS.length} Regions Live</span>
                 </div>
-            ` : GLOBAL_REGIONS.map(r => {
+                <canvas class="chart-canvas" id="chart-worldmap" data-chart="worldmap" style="height:155px;cursor:pointer;"></canvas>
+                <div class="card-desc" style="margin-top:6px;">
+                    ${this.game.stage < 4
+                        ? 'Previewing global cloud backbone. Reach <strong>Stage 4 (Hyperscale)</strong> to construct regional hubs!'
+                        : `Active global revenue: <strong>+${fmtMoney(globalTotals.dailyRevenue)}/day</strong> across ${globalTotals.count} international regions.`}
+                </div>
+            </div>
+
+            ${GLOBAL_REGIONS.map(r => {
                 const owned = this.game.globalRegions[r.id];
                 const nextCost = owned ? Math.round(r.upgradeBaseCost * Math.pow(1.6, owned.level - 1)) : r.buildCost;
                 const mult = owned ? 1 + (owned.level - 1) * 0.65 : 1;
+                const locked = this.game.stage < 4;
                 return `
                     <div class="card">
                         <div class="card-row">
                             <span class="card-title">${r.name}</span>
-                            ${owned ? `<span class="spec-pill good">Tier ${owned.level} Active</span>` : `<span class="spec-pill">${r.region}</span>`}
+                            ${owned ? `<span class="spec-pill good">Tier ${owned.level} Live</span>` : `<span class="spec-pill">${r.region}</span>`}
                         </div>
                         <div class="specs-row">
-                            <span class="spec-pill good">+${fmtMoney(r.dailyRevenueBase * mult)}/d Rev</span>
+                            <span class="spec-pill good">+${fmtMoney(r.dailyRevenueBase * mult)}/d</span>
                             <span class="spec-pill info">+${Math.round(r.computeBonus * mult)} CU</span>
                             <span class="spec-pill">+${Math.round(r.bandwidthBonus * mult)} Gbps</span>
                         </div>
-                        <button class="btn ${owned ? 'btn-cyan' : 'btn-primary'} btn-sm" data-action="global-region" data-region="${r.id}" ${owned && owned.level >= 4 ? 'disabled' : ''}>
-                            ${!owned ? `Construct Facility (${fmtMoney(nextCost)})` : owned.level >= 4 ? 'Tier IV Flagship Maxed' : `Upgrade to Tier ${owned.level + 1} (${fmtMoney(nextCost)})`}
+                        <button class="btn ${owned ? 'btn-cyan' : 'btn-primary'} btn-sm" data-action="global-region" data-region="${r.id}" ${locked || (owned && owned.level >= 4) ? 'disabled' : ''}>
+                            ${locked ? 'Unlocks at Stage 4 (Hyperscale)' : !owned ? `Construct Hub (${fmtMoney(nextCost)})` : owned.level >= 4 ? 'Tier IV Flagship Maxed' : `Upgrade to Tier ${owned.level + 1} (${fmtMoney(nextCost)})`}
                         </button>
                     </div>
                 `;
             }).join('')}
         `;
 
-        const invHtml = bldgs.map(b => {
-            const def = BUILDINGS[b.typeId];
-            const upgCost = this.game.getBuildingUpgradeCost(b);
-            return `
-                <div class="card">
-                    <div class="card-row">
-                        <span class="card-title">${def.name} <span style="color:var(--accent-sky);font-size:11px;">Lv.${b.level}</span></span>
-                        <span class="spec-pill ${b.health < 60 ? 'crit' : 'good'}">${Math.round(b.health)}% HP</span>
+        const invHtml = bldgs.length === 0
+            ? `<div class="card"><div class="card-desc">No on-site equipment built yet. Open <strong>Build</strong> to place your first Server Rack!</div></div>`
+            : bldgs.map(b => {
+                const def = BUILDINGS[b.typeId];
+                const upgCost = this.game.getBuildingUpgradeCost(b);
+                return `
+                    <div class="card">
+                        <div class="card-row">
+                            <span class="card-title">${def.name} <span style="color:var(--accent-sky);font-size:11px;">Lv.${b.level}</span></span>
+                            <span class="spec-pill ${b.health < 60 ? 'crit' : 'good'}">${Math.round(b.health)}% HP</span>
+                        </div>
+                        <div class="specs-row">
+                            <span class="spec-pill">${def.capacityLabel}</span>
+                            ${b.typeId === 'server_rack' ? `<span class="spec-pill info">${b.servers.length} srv · ${(b.localTempC || 22).toFixed(1)}°C</span>` : ''}
+                        </div>
+                        <div style="display:flex;gap:6px;">
+                            <button class="btn btn-secondary btn-sm" data-action="focus-bldg" data-id="${b.id}">Focus 3D</button>
+                            ${b.level < MAX_UPGRADE_LEVEL
+                                ? `<button class="btn btn-primary btn-sm" data-action="upg-bldg" data-id="${b.id}" ${this.game.economy.canAfford(upgCost) ? '' : 'disabled'}>Upgrade (${fmtMoney(upgCost)})</button>`
+                                : ''}
+                            <button class="btn btn-secondary btn-sm" data-action="move-bldg" data-id="${b.id}">Move</button>
+                            <button class="btn btn-danger btn-sm" data-action="sell-bldg" data-id="${b.id}">Sell</button>
+                        </div>
                     </div>
-                    <div class="specs-row">
-                        <span class="spec-pill">${def.capacityLabel}</span>
-                        ${b.typeId === 'server_rack' ? `<span class="spec-pill info">${b.servers.length} servers</span>` : ''}
-                    </div>
-                    <div style="display:flex;gap:6px;">
-                        <button class="btn btn-secondary btn-sm" data-action="focus-bldg" data-id="${b.id}">Focus 3D</button>
-                        ${b.level < MAX_UPGRADE_LEVEL
-                            ? `<button class="btn btn-primary btn-sm" data-action="upg-bldg" data-id="${b.id}" ${this.game.economy.canAfford(upgCost) ? '' : 'disabled'}>Upgrade (${fmtMoney(upgCost)})</button>`
-                            : ''}
-                        <button class="btn btn-secondary btn-sm" data-action="move-bldg" data-id="${b.id}">Move</button>
-                        <button class="btn btn-danger btn-sm" data-action="sell-bldg" data-id="${b.id}">Sell</button>
-                    </div>
-                </div>
-            `;
-        }).join('');
+                `;
+            }).join('');
 
         return `
             <div class="kpi-grid">
@@ -819,12 +953,14 @@ export class UIManager {
     }
 
     // =========================================================================
-    // 5. POWER & COOLING PANEL
+    // 5. POWER, COOLING, COLD AISLES & WEATHER PANEL
     // =========================================================================
     _renderPowerCooling() {
         const infra = this.game.infrastructure;
         const gridTier = infra.getCurrentGridTier();
         const nextTier = infra.getNextGridTier();
+        const weather = this.game.weather.getCurrent();
+        const nextWeather = this.game.weather.getNext();
 
         const pRatio = Math.min(100, Math.round((infra.powerDemandKW / Math.max(1, infra.powerCapacityKW)) * 100));
         const cRatio = Math.min(100, Math.round((infra.heatGenKW / Math.max(1, infra.coolingCapKW)) * 100));
@@ -833,31 +969,43 @@ export class UIManager {
         return `
             <div class="card">
                 <div class="card-row">
-                    <span class="card-title">Electrical Grid &amp; Consumption</span>
-                    <span class="spec-pill ${infra.isPowerOverloaded ? 'crit' : pRatio > 80 ? 'warn' : 'good'}">${pRatio}% Load</span>
+                    <span class="card-title">Outdoor Weather: ${weather.name}</span>
+                    <span class="spec-pill ${weather.tone}">${weather.ambientOffsetC >= 0 ? '+' : ''}${weather.ambientOffsetC}°C Ambient</span>
+                </div>
+                <div class="card-desc">${weather.effectText}</div>
+                <div class="specs-row">
+                    <span class="spec-pill">Solar Mult: ${Math.round(weather.solarMult * 100)}%</span>
+                    <span class="spec-pill">Forecast: ${nextWeather.name} in ${this.game.weather.daysUntilChange.toFixed(1)}d</span>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-row">
+                    <span class="card-title">Electrical Grid &amp; PUE</span>
+                    <span class="spec-pill ${infra.isPowerOverloaded ? 'crit' : pRatio > 80 ? 'warn' : 'good'}">${pRatio}% Load · PUE ${infra.pue.toFixed(2)}</span>
                 </div>
                 <div class="progress-track"><div class="progress-fill ${infra.isPowerOverloaded ? 'crit' : pRatio > 80 ? 'warn' : ''}" style="width:${pRatio}%"></div></div>
                 <div class="specs-row">
                     <span class="spec-pill info">Demand: ${infra.powerDemandKW.toFixed(1)} kW</span>
                     <span class="spec-pill good">Capacity: ${Math.round(infra.powerCapacityKW)} kW</span>
-                    <span class="spec-pill">Discount: -${Math.round(infra.getElectricityDiscount() * 100)}%</span>
+                    <span class="spec-pill">Savings: -${Math.round(infra.getElectricityDiscount() * 100)}%</span>
                 </div>
-                <div class="card-desc">Current Utility Contract: <strong>${gridTier.label}</strong> (${fmtMoney(gridTier.dailyLease)}/day lease)</div>
+                <div class="card-desc">Utility Contract: <strong>${gridTier.label}</strong> (${fmtMoney(gridTier.dailyLease)}/d lease)</div>
                 ${nextTier ? `
-                    <button class="btn btn-primary" data-action="upg-grid" ${this.game.economy.canAfford(nextTier.upgradeCost) ? '' : 'disabled'}>
-                        Upgrade Utility Feed → ${nextTier.label} (${fmtMoney(nextTier.upgradeCost)})
+                    <button class="btn btn-primary btn-sm" data-action="upg-grid" ${this.game.economy.canAfford(nextTier.upgradeCost) ? '' : 'disabled'}>
+                        Upgrade Grid → ${nextTier.label} (${fmtMoney(nextTier.upgradeCost)})
                     </button>
-                ` : '<span class="spec-pill good">Maximum Utility Grid Feed Reached</span>'}
+                ` : '<span class="spec-pill good">Max Utility Grid Feed</span>'}
             </div>
 
             <div class="card">
                 <div class="card-row">
-                    <span class="card-title">Backup Generators &amp; UPS Batteries</span>
-                    <span class="spec-pill ${infra.gridOutage ? 'crit' : 'good'}">${infra.gridOutage ? 'RUNNING ON BACKUP' : `Battery ${Math.round(infra.batteryChargePct)}%`}</span>
+                    <span class="card-title">Backup Generators &amp; UPS</span>
+                    <span class="spec-pill ${infra.gridOutage ? 'crit' : 'good'}">${infra.gridOutage ? 'ON BACKUP POWER' : `Battery ${Math.round(infra.batteryChargePct)}%`}</span>
                 </div>
                 <div class="specs-row">
                     <span class="spec-pill">Generators: ${Math.round(infra.backupPowerKW)} kW</span>
-                    <span class="spec-pill">UPS/Batteries: ${Math.round(infra.upsBufferKW)} kW</span>
+                    <span class="spec-pill">UPS/Bat: ${Math.round(infra.upsBufferKW)} kW</span>
                     <span class="spec-pill ${backupTotal >= infra.powerDemandKW ? 'good' : 'warn'}">Coverage: ${Math.min(100, Math.round((backupTotal / Math.max(1, infra.powerDemandKW)) * 100))}%</span>
                 </div>
                 <div style="display:flex;gap:6px;">
@@ -869,18 +1017,20 @@ export class UIManager {
 
             <div class="card">
                 <div class="card-row">
-                    <span class="card-title">Thermal &amp; Cooling Simulation</span>
-                    <span class="spec-pill ${infra.isCriticalTemp ? 'crit' : infra.isOverheating ? 'warn' : 'good'}">${infra.temperatureC.toFixed(1)}°C</span>
+                    <span class="card-title">Thermal &amp; Cold-Aisle Efficiency</span>
+                    <span class="spec-pill ${infra.isCriticalTemp ? 'crit' : infra.isOverheating ? 'warn' : 'good'}">Hall ${infra.temperatureC.toFixed(1)}°C · Peak ${infra.hottestRackTempC.toFixed(1)}°C</span>
                 </div>
                 <div class="progress-track"><div class="progress-fill ${cRatio > 95 ? 'crit' : cRatio > 78 ? 'warn' : 'good'}" style="width:${cRatio}%"></div></div>
                 <div class="specs-row">
-                    <span class="spec-pill warn">Heat Generated: ${infra.heatGenKW.toFixed(1)} kW</span>
-                    <span class="spec-pill info">Cooling Output: ${infra.coolingCapKW.toFixed(1)} kW</span>
+                    <span class="spec-pill warn">Heat: ${infra.heatGenKW.toFixed(1)} kW</span>
+                    <span class="spec-pill info">Cooling: ${infra.coolingCapKW.toFixed(1)} kW</span>
+                    <span class="spec-pill ${infra.aisleEfficiencyBonusPct > 0 ? 'good' : ''}">Cold-Aisle: +${infra.aisleEfficiencyBonusPct}% (${infra.coldAisleRackCount} racks)</span>
                 </div>
-                <div class="card-desc">Target optimal hall range: <strong>19°C – 28°C</strong>. Exceeding 34°C degrades server performance and hardware health.</div>
-                <div style="display:flex;gap:6px;">
-                    <button class="btn btn-cyan btn-sm" style="flex:1;" data-action="place-building" data-type="cooling_unit">+ CRAC Cooling Unit</button>
-                    <button class="btn btn-secondary btn-sm" data-action="toggle-thermal">${this.game.world.thermalOverlayEnabled ? 'Hide' : 'Show'} 3D Thermal Map</button>
+                <div class="card-desc">Pair racks front-to-front across an aisle or place CRACs beside aligned rows for up to <strong>+20% cooling efficiency</strong> and cooler local rack temps.</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button class="btn btn-cyan btn-sm" style="flex:1;" data-action="place-building" data-type="cooling_unit">+ CRAC Unit</button>
+                    <button class="btn btn-secondary btn-sm" data-action="toggle-thermal">${this.game.world.thermalOverlayEnabled ? 'Hide' : 'Show'} Thermal</button>
+                    <button class="btn btn-secondary btn-sm" data-action="toggle-cables">${this.game.world.cableOverlayEnabled ? 'Hide' : 'Show'} Cables</button>
                 </div>
             </div>
 
@@ -906,7 +1056,7 @@ export class UIManager {
         const bonuses = empMgr.getSummaryBonuses();
 
         const rosterHtml = empMgr.staff.length === 0
-            ? `<div class="card"><div class="card-desc">No staff hired yet. Hire engineers and specialists below to automate repairs, cut power bills, and boost cooling &amp; network throughput!</div></div>`
+            ? `<div class="card"><div class="card-desc">No staff hired yet. Every specialist you hire visibly walks your 3D data hall, patrols equipment, and repairs degraded server racks automatically!</div></div>`
             : empMgr.staff.map(e => {
                 const role = EMPLOYEE_ROLES[e.roleId];
                 const trainCost = empMgr.getTrainCost(e);
@@ -956,7 +1106,7 @@ export class UIManager {
         return `
             <div class="card">
                 <div class="card-row">
-                    <span class="card-title">Workforce Capacity</span>
+                    <span class="card-title">Workforce &amp; 3D Staff On Floor</span>
                     <span class="spec-pill ${empMgr.staff.length >= maxDesks ? 'warn' : 'info'}">${empMgr.staff.length} / ${maxDesks} Desks</span>
                 </div>
                 <div class="specs-row">
@@ -981,7 +1131,7 @@ export class UIManager {
     }
 
     // =========================================================================
-    // 7. CUSTOMERS & CONTRACTS PANEL
+    // 7. CUSTOMERS & DYNAMIC SLA NEGOTIATION PANEL
     // =========================================================================
     _renderCustomers() {
         const custMgr = this.game.customers;
@@ -993,25 +1143,26 @@ export class UIManager {
         const freeRam = Math.max(0, Math.round(srv.ram - alloc.ram));
         const freeSto = Math.max(0, Math.round(srv.storage - alloc.storage));
         const freeBw = Math.max(0, Math.round(infra.networkGbps - alloc.bandwidth));
+        const certBonusPct = Math.round(this.game.progression.getContractPayoutBonus() * 100);
 
         const activeHtml = custMgr.activeContracts.length === 0
-            ? `<div class="card"><div class="card-desc">No active SLA contracts. Sign one from the Marketplace below to generate recurring daily revenue!</div></div>`
+            ? `<div class="card"><div class="card-desc">No active SLA contracts yet. Sign or negotiate custom SLA terms on an offer below!</div></div>`
             : custMgr.activeContracts.map(c => `
                 <div class="card">
                     <div class="card-row">
                         <div>
                             <div class="card-title">${c.companyName}</div>
-                            <div style="font-size:11px;color:var(--text-secondary);">${c.categoryName} · ${Math.ceil(c.daysRemaining)} days left</div>
+                            <div style="font-size:11px;color:var(--text-secondary);">${c.categoryName} · ${c.slaLabel || 'Standard SLA'} · ${Math.ceil(c.daysRemaining)}d left</div>
                         </div>
                         <span class="spec-pill ${c.slaMet ? 'good' : 'crit'}">${c.slaMet ? 'SLA Met' : 'SLA Breach'}</span>
                     </div>
                     <div class="specs-row">
                         <span class="spec-pill good">${fmtMoney(c.dailyPayment)}/d</span>
                         <span class="spec-pill">Sat: ${Math.round(c.satisfaction)}%</span>
+                        <span class="spec-pill">Min ${c.minUptime}%</span>
                         <span class="spec-pill">${c.reqCompute} CU</span>
                         <span class="spec-pill">${c.reqRam} GB</span>
                         <span class="spec-pill">${c.reqStorage} TB</span>
-                        <span class="spec-pill">${c.reqBandwidth} Gbps</span>
                     </div>
                     <div class="progress-track"><div class="progress-fill ${c.satisfaction < 50 ? 'crit' : c.satisfaction < 75 ? 'warn' : 'good'}" style="width:${Math.round(c.satisfaction)}%"></div></div>
                     <button class="btn btn-danger btn-sm" style="align-self:flex-end;" data-action="cancel-contract" data-id="${c.id}">Terminate</button>
@@ -1025,7 +1176,7 @@ export class UIManager {
                     <div class="card-row">
                         <div>
                             <div class="card-title">${o.companyName}</div>
-                            <div style="font-size:11px;color:var(--accent-sky);">${o.categoryName} · ${o.durationDays}d term</div>
+                            <div style="font-size:11px;color:var(--accent-sky);">${o.categoryName} · ${o.durationDays}d base term</div>
                         </div>
                         <span class="spec-pill good">${fmtMoney(o.dailyPayment)}/d</span>
                     </div>
@@ -1035,25 +1186,31 @@ export class UIManager {
                         <span class="spec-pill">${o.reqRam} GB</span>
                         <span class="spec-pill">${o.reqStorage} TB</span>
                         <span class="spec-pill">${o.reqBandwidth} Gbps</span>
-                        <span class="spec-pill">Min Uptime ${o.minUptime}%</span>
+                        <span class="spec-pill">Min ${o.minUptime}%</span>
                         ${o.minSecurity > 0 ? `<span class="spec-pill">Sec ${o.minSecurity}+</span>` : ''}
                     </div>
                     ${!check.canSign ? `<div style="font-size:11px;color:var(--status-warn);">Missing: ${check.missing.join(' · ')}</div>` : ''}
-                    <button class="btn btn-success btn-sm" data-action="sign-contract" data-id="${o.id}" ${check.canSign ? '' : 'disabled'}>
-                        ${check.canSign ? `Sign Contract (+${fmtMoney(o.signingBonus)} bonus)` : 'Add Servers / Bandwidth to Qualify'}
-                    </button>
+                    <div style="display:flex;gap:6px;">
+                        <button class="btn btn-success btn-sm" style="flex:1;" data-action="sign-contract" data-id="${o.id}" ${check.canSign ? '' : 'disabled'}>
+                            ${check.canSign ? `Quick Sign (+${fmtMoney(o.signingBonus)})` : 'Need Capacity'}
+                        </button>
+                        <button class="btn btn-cyan btn-sm" data-action="negotiate-offer" data-id="${o.id}" ${check.canSign ? '' : 'disabled'}>Negotiate SLA</button>
+                    </div>
                 </div>
             `;
         }).join('');
 
         return `
             <div class="card">
-                <div class="card-title">Unallocated Free Capacity (Available for New Contracts)</div>
+                <div class="card-row">
+                    <span class="card-title">Free Capacity for New Contracts</span>
+                    ${certBonusPct > 0 ? `<span class="spec-pill good">+${certBonusPct}% Cert Bonus</span>` : ''}
+                </div>
                 <div class="specs-row">
                     <span class="spec-pill info">${freeComp} CU Free</span>
                     <span class="spec-pill info">${freeRam} GB RAM</span>
-                    <span class="spec-pill info">${freeSto} TB Storage</span>
-                    <span class="spec-pill info">${freeBw} Gbps Net</span>
+                    <span class="spec-pill info">${freeSto} TB</span>
+                    <span class="spec-pill info">${freeBw} Gbps</span>
                     <span class="spec-pill">Sec ${infra.securityRating}/100</span>
                 </div>
             </div>
@@ -1134,10 +1291,58 @@ export class UIManager {
     }
 
     // =========================================================================
-    // 9. FINANCES PANEL
+    // 9. FINANCES, CORPORATE CREDIT RATING & BANK LOANS PANEL
     // =========================================================================
     _renderFinances() {
         const econ = this.game.economy;
+        const cg = econ.getCreditGrade();
+
+        const activeLoansHtml = econ.activeLoans.length === 0
+            ? `<div class="card-desc">Zero corporate debt. Use startup loans strategically to accelerate rack expansion or save interest by paying off early!</div>`
+            : econ.activeLoans.map(l => {
+                const payoffCost = Math.max(100, Math.round(l.remainingPrincipal));
+                const canPay = econ.canAfford(payoffCost);
+                return `
+                    <div class="server-slot-item">
+                        <div class="card-row">
+                            <strong style="font-size:12px;">${l.name} (${l.interestPct}%)</strong>
+                            <span class="spec-pill warn">${Math.ceil(l.daysRemaining)}d left</span>
+                        </div>
+                        <div class="specs-row">
+                            <span class="spec-pill">Payment: ${fmtMoney(l.dailyPayment)}/d</span>
+                            <span class="spec-pill">Bal: ${fmtMoney(l.remainingTotal)}</span>
+                        </div>
+                        <button class="btn btn-success btn-sm" data-action="payoff-loan" data-id="${l.id}" ${canPay ? '' : 'disabled'}>
+                            Pay Off Principal Early (${fmtMoney(payoffCost)}) · +25 Credit
+                        </button>
+                    </div>
+                `;
+            }).join('');
+
+        const loanOffersHtml = LOAN_PRODUCTS.map(p => {
+            const check = econ.canTakeLoan(p.id);
+            const rateDisc = econ.creditScore >= 720 ? 0.78 : econ.creditScore >= 650 ? 0.88 : 1.0;
+            const effRate = Number((p.interestPct * rateDisc).toFixed(1));
+            const estDaily = Math.round((p.principal * (1 + effRate / 100)) / p.termDays);
+            return `
+                <div class="card">
+                    <div class="card-row">
+                        <span class="card-title">${p.name}</span>
+                        <span class="spec-pill good">+${fmtMoney(p.principal)}</span>
+                    </div>
+                    <div class="card-desc">${p.description}</div>
+                    <div class="specs-row">
+                        <span class="spec-pill info">${effRate}% Interest</span>
+                        <span class="spec-pill">${p.termDays} Days</span>
+                        <span class="spec-pill warn">${fmtMoney(estDaily)}/day</span>
+                    </div>
+                    <button class="btn btn-primary btn-sm" data-action="take-loan" data-id="${p.id}" ${check.ok ? '' : 'disabled'}>
+                        ${check.ok ? `Borrow ${fmtMoney(p.principal)}` : check.reason}
+                    </button>
+                </div>
+            `;
+        }).join('');
+
         return `
             <div class="kpi-grid">
                 <div class="kpi-card">
@@ -1148,17 +1353,17 @@ export class UIManager {
                 <div class="kpi-card">
                     <div class="label">Company Valuation</div>
                     <div class="val" style="color:var(--accent-sky);">${fmtMoney(econ.companyValuation)}</div>
-                    <div class="sub">Assets + Earnings</div>
+                    <div class="sub">Debt ${fmtMoney(econ.getTotalDebtRemaining())}</div>
                 </div>
                 <div class="kpi-card">
-                    <div class="label">Daily Net Profit</div>
-                    <div class="val" style="color:${econ.dailyProfit >= 0 ? 'var(--status-good)' : 'var(--status-crit)'};">${econ.dailyProfit >= 0 ? '+' : ''}${fmtMoney(econ.dailyProfit)}</div>
-                    <div class="sub">Per Game Day</div>
+                    <div class="label">Credit Score</div>
+                    <div class="val">${Math.round(econ.creditScore)} <span class="spec-pill ${cg.tone}">${cg.grade}</span></div>
+                    <div class="sub">${econ.loansPaidOff} loans repaid</div>
                 </div>
                 <div class="kpi-card">
-                    <div class="label">Monthly Projection</div>
-                    <div class="val">${econ.monthlyProfit >= 0 ? '+' : ''}${fmtMoney(econ.monthlyProfit)}</div>
-                    <div class="sub">30-Day Run Rate</div>
+                    <div class="label">Monthly Run Rate</div>
+                    <div class="val" style="color:${econ.monthlyProfit >= 0 ? 'var(--status-good)' : 'var(--status-crit)'};">${econ.monthlyProfit >= 0 ? '+' : ''}${fmtMoney(econ.monthlyProfit)}</div>
+                    <div class="sub">30-Day Projection</div>
                 </div>
             </div>
 
@@ -1173,9 +1378,21 @@ export class UIManager {
                 <div class="ledger-row"><span>Equipment &amp; Hall Maintenance</span><span class="amt" style="color:var(--status-warn);">-${fmtMoney(econ.dailyMaintenanceCost)}</span></div>
                 <div class="ledger-row"><span>Employee Salaries</span><span class="amt" style="color:var(--status-warn);">-${fmtMoney(econ.dailySalariesCost)}</span></div>
                 <div class="ledger-row"><span>Utility Grid Feed Lease</span><span class="amt" style="color:var(--status-warn);">-${fmtMoney(econ.dailyGridLeaseCost)}</span></div>
-                <div class="ledger-row"><span>Global Region Operations</span><span class="amt" style="color:var(--status-warn);">-${fmtMoney(econ.dailyGlobalExpense)}</span></div>
+                ${econ.dailyLoanPayment > 0 ? `<div class="ledger-row"><span>Bank Loan Repayments</span><span class="amt" style="color:var(--status-crit);">-${fmtMoney(econ.dailyLoanPayment)}</span></div>` : ''}
+                ${econ.dailyGlobalExpense > 0 ? `<div class="ledger-row"><span>Global Region Operations</span><span class="amt" style="color:var(--status-warn);">-${fmtMoney(econ.dailyGlobalExpense)}</span></div>` : ''}
                 <div class="ledger-row total"><span>Total Daily Expenses</span><span class="amt" style="color:var(--status-crit);">-${fmtMoney(econ.dailyExpenses)}</span></div>
             </div>
+
+            <div class="card">
+                <div class="card-row">
+                    <span class="card-title">Active Loans (${econ.activeLoans.length}/2)</span>
+                    <span class="spec-pill">Debt: ${fmtMoney(econ.getTotalDebtRemaining())}</span>
+                </div>
+                ${activeLoansHtml}
+            </div>
+
+            <div class="panel-section-title">Corporate Credit Lines</div>
+            ${loanOffersHtml}
 
             <div class="chart-card">
                 <div class="chart-header">
@@ -1187,7 +1404,83 @@ export class UIManager {
     }
 
     // =========================================================================
-    // 10. STATISTICS & ANALYTICS PANEL
+    // 10. EMPIRE PANEL (CERTIFICATIONS, RIVAL LEADERBOARD & ACHIEVEMENTS)
+    // =========================================================================
+    _renderEmpire() {
+        const prog = this.game.progression;
+        const lb = prog.getLeaderboard();
+
+        const leaderboardHtml = lb.entries.map(e => `
+            <div style="display:flex;flex-direction:column;gap:3px;padding:6px 8px;border-radius:6px;background:${e.isPlayer ? 'rgba(14,165,233,0.16)' : 'rgba(10,17,30,0.45)'};border:1px solid ${e.isPlayer ? 'rgba(56,189,248,0.5)' : 'var(--border-subtle)'};">
+                <div class="card-row">
+                    <span style="font-weight:${e.isPlayer ? '700' : '600'};font-size:12px;color:${e.isPlayer ? 'var(--accent-sky)' : 'var(--text-primary)'};">#${e.rank} ${e.name}</span>
+                    <span style="font-family:var(--font-mono);font-size:11.5px;color:${e.isPlayer ? '#34d399' : 'var(--text-secondary)'};">${e.sharePct}% share</span>
+                </div>
+                <div class="progress-track" style="height:4px;">
+                    <div class="progress-fill ${e.isPlayer ? 'good' : ''}" style="width:${Math.max(2, Math.min(100, e.sharePct * 1.4))}%"></div>
+                </div>
+            </div>
+        `).join('');
+
+        const certsHtml = CERTIFICATIONS.map(c => {
+            const owned = prog.hasCert(c.id);
+            const eligible = !owned && prog.checkCertEligibility(c.id);
+            return `
+                <div class="card">
+                    <div class="card-row">
+                        <span class="card-title">${c.name}</span>
+                        <span class="spec-pill ${owned ? 'good' : eligible ? 'info' : ''}">${owned ? 'CERTIFIED' : c.badge}</span>
+                    </div>
+                    <div class="card-desc"><strong>Reward:</strong> ${c.rewardText}<br><strong>Requires:</strong> ${c.reqText}</div>
+                    ${!owned ? `
+                        <button class="btn ${eligible ? 'btn-success' : 'btn-secondary'} btn-sm" data-action="claim-cert" data-id="${c.id}" ${eligible ? '' : 'disabled'}>
+                            ${eligible ? `Claim ${c.badge} Certification` : 'Requirements Pending'}
+                        </button>
+                    ` : ''}
+                </div>
+            `;
+        }).join('');
+
+        const achHtml = ACHIEVEMENTS.map(a => {
+            const unlocked = prog.hasAchievement(a.id);
+            return `
+                <div class="server-slot-item" style="opacity:${unlocked ? '1' : '0.68'};border-color:${unlocked ? 'rgba(16,185,129,0.4)' : 'var(--border-subtle)'};">
+                    <div class="card-row">
+                        <strong style="font-size:12px;color:${unlocked ? '#34d399' : 'var(--text-primary)'};">${unlocked ? '★' : '☆'} ${a.name}</strong>
+                        <span class="spec-pill ${unlocked ? 'good' : ''}">${a.rewardText}</span>
+                    </div>
+                    <div style="font-size:11px;color:var(--text-secondary);">${a.desc}</div>
+                </div>
+            `;
+        }).join('');
+
+        return `
+            <div class="kpi-grid">
+                <div class="kpi-card">
+                    <div class="label">Global Rank</div>
+                    <div class="val" style="color:var(--accent-sky);">#${lb.playerRank} of ${lb.entries.length}</div>
+                    <div class="sub">${lb.playerSharePct}% Cloud Market Share</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="label">Prestige &amp; Trophies</div>
+                    <div class="val">${prog.earnedCertIds.length}/${CERTIFICATIONS.length} Certs</div>
+                    <div class="sub">${prog.unlockedAchievements.length}/${ACHIEVEMENTS.length} Trophies · +${Math.round(prog.getContractPayoutBonus() * 100)}% Pay</div>
+                </div>
+            </div>
+
+            <div class="panel-section-title">Global Cloud Provider Leaderboard</div>
+            <div class="card" style="gap:6px;">${leaderboardHtml}</div>
+
+            <div class="panel-section-title">Official Industry Certifications</div>
+            ${certsHtml}
+
+            <div class="panel-section-title">Achievements &amp; Milestone Trophies (${prog.unlockedAchievements.length}/${ACHIEVEMENTS.length})</div>
+            <div style="display:flex;flex-direction:column;gap:6px;">${achHtml}</div>
+        `;
+    }
+
+    // =========================================================================
+    // 11. STATISTICS & ANALYTICS PANEL
     // =========================================================================
     _renderStatistics() {
         const econ = this.game.economy;
@@ -1253,7 +1546,7 @@ export class UIManager {
     }
 
     // =========================================================================
-    // 11. SETTINGS & SAVE MANAGEMENT PANEL
+    // 12. SETTINGS & SAVE MANAGEMENT PANEL
     // =========================================================================
     _renderSettings() {
         const s = this.game.settings;
@@ -1303,7 +1596,11 @@ export class UIManager {
             <div class="card">
                 <div class="card-title">3D Graphics &amp; Viewport</div>
                 <div class="setting-row">
-                    <span>Lighting Atmosphere</span>
+                    <span>Dynamic Day / Night Cycle</span>
+                    <input type="checkbox" id="set-day-cycle" ${s.dynamicDayCycle ? 'checked' : ''}>
+                </div>
+                <div class="setting-row">
+                    <span>Static Lighting Mode</span>
                     <select class="ui-select" id="set-lighting">
                         <option value="dusk" ${s.lightingMode === 'dusk' ? 'selected' : ''}>Twilight Operations (Dusk)</option>
                         <option value="day" ${s.lightingMode === 'day' ? 'selected' : ''}>Architectural Daylight</option>
@@ -1343,8 +1640,8 @@ export class UIManager {
             <div class="card">
                 <div class="card-title">Controls &amp; Shortcuts</div>
                 <div class="card-desc">
-                    <strong>Left Drag</strong>: Rotate Camera · <strong>Right Drag</strong>: Pan · <strong>Scroll</strong>: Zoom<br>
-                    <strong>[R]</strong>: Rotate Building · <strong>[Esc]</strong>: Cancel / Deselect · <strong>[V]</strong>: Interior/Building View · <strong>[Space]</strong>: Pause/Play · <strong>[B]</strong>: Build Menu
+                    <strong>Left Drag</strong>: Rotate · <strong>Right Drag</strong>: Pan · <strong>Scroll</strong>: Zoom<br>
+                    <strong>[R]</strong>: Rotate Building · <strong>[Esc]</strong>: Cancel · <strong>[V]</strong>: Interior/Building · <strong>[Space]</strong>: Pause · <strong>[B]</strong>: Build
                 </div>
             </div>
         `;
@@ -1352,6 +1649,25 @@ export class UIManager {
 
     // ---- Drawer Event Delegation ----
     _handleDrawerClick(ev) {
+        // Click directly on Global World Map Canvas to build/upgrade a regional hub!
+        const mapCanvas = ev.target.closest('canvas[data-chart="worldmap"]');
+        if (mapCanvas) {
+            const rect = mapCanvas.getBoundingClientRect();
+            const nx = (ev.clientX - rect.left) / rect.width;
+            const ny = (ev.clientY - rect.top) / rect.height;
+            let closest = null, bestD = 0.085;
+            GLOBAL_REGIONS.forEach(r => {
+                const d = Math.hypot(r.mapX - nx, r.mapY - ny);
+                if (d < bestD) { bestD = d; closest = r; }
+            });
+            if (closest) {
+                const res = this.game.buildOrUpgradeGlobalRegion(closest.id);
+                if (!res.ok) this.showToast(res.msg, 'warning');
+                this.renderActivePanel(false);
+            }
+            return;
+        }
+
         const btn = ev.target.closest('[data-action]');
         if (!btn) return;
         const action = btn.dataset.action;
@@ -1384,6 +1700,25 @@ export class UIManager {
             const res = this.game.servers.fillRack(btn.dataset.rack, btn.dataset.type);
             if (!res.ok) this.showToast(res.msg, 'warning');
             else this.showToast(`Installed ${res.count} servers into rack!`, 'success');
+            this.renderActivePanel(false);
+        } else if (action === 'buy-clearance') {
+            const res = this.game.servers.buyClearanceServer(btn.dataset.rack, btn.dataset.deal);
+            this.showToast(res.ok ? `Installed refurbished ${res.deal.shortName} (-${res.deal.discountPct}% off)!` : res.msg, res.ok ? 'success' : 'warning');
+            this.renderActivePanel(false);
+        } else if (action === 'refresh-clearance') {
+            this.game.servers.refreshClearanceDeals();
+            this.game.audio.playClick();
+            this.renderActivePanel(false);
+        } else if (action === 'save-bp') {
+            const res = this.game.servers.saveRackBlueprint(btn.dataset.rack);
+            this.showToast(res.ok ? `Saved Blueprint: ${res.blueprint.name}` : res.msg, res.ok ? 'success' : 'warning');
+            this.renderActivePanel(false);
+        } else if (action === 'deploy-bp') {
+            const res = this.game.servers.deployBlueprint(btn.dataset.rack, btn.dataset.bp);
+            this.showToast(res.ok ? `Deployed ${res.count} servers from Blueprint (-${fmtMoney(res.totalCost)})!` : res.msg, res.ok ? 'success' : 'warning');
+            this.renderActivePanel(false);
+        } else if (action === 'del-bp') {
+            this.game.servers.deleteBlueprint(btn.dataset.bp);
             this.renderActivePanel(false);
         } else if (action === 'upg-srv') {
             const res = this.game.servers.upgradeServer(btn.dataset.rack, btn.dataset.srv);
@@ -1432,9 +1767,13 @@ export class UIManager {
             const on = this.game.toggleThermalView();
             this.els.thermalBtn.classList.toggle('active', on);
             this.renderActivePanel(false);
+        } else if (action === 'toggle-cables') {
+            const on = this.game.toggleCableView();
+            if (this.els.cableBtn) this.els.cableBtn.classList.toggle('active', on);
+            this.renderActivePanel(false);
         } else if (action === 'hire-emp') {
             const res = this.game.employees.hireCandidate(btn.dataset.id);
-            this.showToast(res.ok ? `Hired ${res.employee.name}!` : res.msg, res.ok ? 'success' : 'warning');
+            this.showToast(res.ok ? `Hired ${res.employee.name}! Look for them walking the 3D floor.` : res.msg, res.ok ? 'success' : 'warning');
             this.renderActivePanel(false);
         } else if (action === 'train-emp') {
             const res = this.game.employees.trainEmployee(btn.dataset.id);
@@ -1448,9 +1787,11 @@ export class UIManager {
             this.game.audio.playClick();
             this.renderActivePanel(false);
         } else if (action === 'sign-contract') {
-            const res = this.game.customers.signContract(btn.dataset.id);
+            const res = this.game.customers.signContract(btn.dataset.id, 'standard', 'standard');
             if (!res.ok) this.showToast(res.msg, 'warning');
             this.renderActivePanel(false);
+        } else if (action === 'negotiate-offer') {
+            this.showNegotiateModal(btn.dataset.id);
         } else if (action === 'cancel-contract') {
             this.game.customers.cancelContract(btn.dataset.id);
             this.renderActivePanel(false);
@@ -1460,6 +1801,18 @@ export class UIManager {
             this.renderActivePanel(false);
         } else if (action === 'start-research') {
             const res = this.game.research.startResearch(btn.dataset.id);
+            if (!res.ok) this.showToast(res.msg, 'warning');
+            this.renderActivePanel(false);
+        } else if (action === 'take-loan') {
+            const res = this.game.economy.takeLoan(btn.dataset.id);
+            if (!res.ok) this.showToast(res.msg, 'warning');
+            this.renderActivePanel(false);
+        } else if (action === 'payoff-loan') {
+            const res = this.game.economy.payOffLoanEarly(btn.dataset.id);
+            if (!res.ok) this.showToast(res.msg, 'warning');
+            this.renderActivePanel(false);
+        } else if (action === 'claim-cert') {
+            const res = this.game.progression.claimCertification(btn.dataset.id);
             if (!res.ok) this.showToast(res.msg, 'warning');
             this.renderActivePanel(false);
         } else if (action === 'manual-save') {
@@ -1505,8 +1858,12 @@ export class UIManager {
         const id = ev.target.id;
         if (id === 'set-sound-enabled') {
             this.game.updateSettings({ soundEnabled: ev.target.checked });
+        } else if (id === 'set-day-cycle') {
+            this.game.updateSettings({ dynamicDayCycle: ev.target.checked });
+            this.showToast(ev.target.checked ? 'Dynamic Day/Night cycle enabled.' : 'Static lighting mode active.', 'info');
         } else if (id === 'set-lighting') {
-            this.game.updateSettings({ lightingMode: ev.target.value });
+            this.game.updateSettings({ lightingMode: ev.target.value, dynamicDayCycle: false });
+            this.renderActivePanel(false);
         } else if (id === 'set-shadows') {
             this.game.updateSettings({ shadowsEnabled: ev.target.checked });
         } else if (id === 'set-grid-always') {
@@ -1516,7 +1873,73 @@ export class UIManager {
         }
     }
 
-    // ---- Modals (Random Events, Stage Up, Reset Confirmation) ----
+    // ---- Modals (SLA Negotiation, Random Events, Stage Up, Reset Confirm) ----
+    showNegotiateModal(offerId) {
+        const offer = this.game.customers.availableOffers.find(o => o.id === offerId);
+        if (!offer) return;
+
+        let chosenSla = 'strict';
+        let chosenTerm = 'standard';
+
+        const drawModal = () => {
+            const prev = this.game.customers.previewNegotiatedTerms(offer, chosenSla, chosenTerm);
+            this.els.modalBackdrop.classList.remove('hidden');
+            this.els.modalBox.innerHTML = `
+                <span class="modal-badge info">CONTRACT NEGOTIATION</span>
+                <h3>${offer.companyName}</h3>
+                <p>Customize SLA guarantees and contract length. Higher uptime guarantees boost daily pay, but breaches drop satisfaction faster.</p>
+                <div style="display:flex;flex-direction:column;gap:8px;">
+                    <div class="panel-section-title">SLA Guarantee Tier</div>
+                    <div class="filter-bar">
+                        ${Object.values(SLA_TIERS).map(s => `
+                            <button class="filter-pill ${chosenSla === s.id ? 'active' : ''}" data-neg-sla="${s.id}">${s.label}</button>
+                        `).join('')}
+                    </div>
+                    <div class="panel-section-title">Contract Term Length</div>
+                    <div class="filter-bar">
+                        ${Object.values(CONTRACT_TERM_OPTIONS).map(t => `
+                            <button class="filter-pill ${chosenTerm === t.id ? 'active' : ''}" data-neg-term="${t.id}">${t.label}</button>
+                        `).join('')}
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-row">
+                        <span class="card-title">Negotiated Payout</span>
+                        <span class="spec-pill good">${fmtMoney(prev.dailyPayment)}/day</span>
+                    </div>
+                    <div class="specs-row">
+                        <span class="spec-pill info">Min Uptime: ${prev.minUptime}%</span>
+                        <span class="spec-pill">Term: ${prev.durationDays} days</span>
+                        <span class="spec-pill warn">Breach Penalty: ${prev.breachPenaltyMult}×</span>
+                        <span class="spec-pill">Bonus: +${fmtMoney(offer.signingBonus)}</span>
+                    </div>
+                </div>
+                <div style="display:flex;gap:8px;justify-content:flex-end;">
+                    <button class="btn btn-secondary" id="btn-neg-cancel">Cancel</button>
+                    <button class="btn btn-success" id="btn-neg-sign">Sign Negotiated Contract</button>
+                </div>
+            `;
+
+            this.els.modalBox.querySelectorAll('[data-neg-sla]').forEach(b => {
+                b.addEventListener('click', () => { chosenSla = b.dataset.negSla; drawModal(); });
+            });
+            this.els.modalBox.querySelectorAll('[data-neg-term]').forEach(b => {
+                b.addEventListener('click', () => { chosenTerm = b.dataset.negTerm; drawModal(); });
+            });
+            document.getElementById('btn-neg-cancel').addEventListener('click', () => {
+                this.els.modalBackdrop.classList.add('hidden');
+            });
+            document.getElementById('btn-neg-sign').addEventListener('click', () => {
+                this.els.modalBackdrop.classList.add('hidden');
+                const res = this.game.customers.signContract(offerId, chosenSla, chosenTerm);
+                if (!res.ok) this.showToast(res.msg, 'warning');
+                this.renderActivePanel(false);
+            });
+        };
+
+        drawModal();
+    }
+
     renderEventModal(ev) {
         if (!ev) {
             this.els.modalBackdrop.classList.add('hidden');
@@ -1563,7 +1986,7 @@ export class UIManager {
         this.els.modalBox.innerHTML = `
             <span class="modal-badge danger">CONFIRM RESET</span>
             <h3>Start a New Data Center?</h3>
-            <p>This will permanently erase your saved LocalStorage progress and reset your facility back to Stage 1 with fresh starter capital.</p>
+            <p>This will permanently erase your saved LocalStorage progress and reset your facility back to an empty Stage 1 hall with $10,000 seed capital.</p>
             <div style="display:flex;gap:10px;justify-content:flex-end;">
                 <button class="btn btn-secondary" id="btn-cancel-reset">Cancel</button>
                 <button class="btn btn-danger" id="btn-do-reset">Yes, Reset Progress</button>
@@ -1579,7 +2002,7 @@ export class UIManager {
         });
     }
 
-    // ---- Crisp HiDPI Interactive HTML5 Canvas Charts ----
+    // ---- Crisp HiDPI Charts & Interactive Global Network Map ----
     _drawVisibleCharts() {
         const canvases = this.els.drawerBody.querySelectorAll('canvas.chart-canvas');
         if (canvases.length === 0) return;
@@ -1606,8 +2029,139 @@ export class UIManager {
                 this._drawLineChart(canvas, [
                     { data: h.cash, color: '#34d399', fill: 'rgba(52, 211, 153, 0.16)' }
                 ], { prefix: '$' });
+            } else if (kind === 'worldmap') {
+                this._drawWorldMap(canvas, performance.now() * 0.001);
             }
         });
+    }
+
+    _drawWorldMap(canvas, tSec) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rect = canvas.getBoundingClientRect();
+        const w = Math.max(260, rect.width || 350);
+        const h = Math.max(135, rect.height || 155);
+        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+            canvas.width = Math.round(w * dpr);
+            canvas.height = Math.round(h * dpr);
+        }
+
+        const ctx = canvas.getContext('2d');
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, w, h);
+
+        // Deep ocean backdrop & subtle latitude/longitude graticule
+        ctx.fillStyle = '#091222';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+        ctx.lineWidth = 1;
+        for (let x = 1; x < 6; x++) {
+            ctx.beginPath(); ctx.moveTo((w * x) / 6, 0); ctx.lineTo((w * x) / 6, h); ctx.stroke();
+        }
+        for (let y = 1; y < 4; y++) {
+            ctx.beginPath(); ctx.moveTo(0, (h * y) / 4); ctx.lineTo(w, (h * y) / 4); ctx.stroke();
+        }
+
+        // Stylized low-poly continent silhouettes
+        const continents = [
+            // North America
+            [[0.07, 0.22], [0.22, 0.15], [0.33, 0.24], [0.30, 0.44], [0.22, 0.50], [0.14, 0.41]],
+            // South America
+            [[0.26, 0.55], [0.36, 0.57], [0.39, 0.72], [0.32, 0.89], [0.27, 0.75]],
+            // Europe
+            [[0.45, 0.18], [0.58, 0.17], [0.60, 0.34], [0.47, 0.36]],
+            // Africa
+            [[0.46, 0.40], [0.60, 0.42], [0.63, 0.62], [0.55, 0.80], [0.48, 0.62]],
+            // Asia
+            [[0.59, 0.16], [0.87, 0.20], [0.91, 0.42], [0.78, 0.54], [0.62, 0.46]],
+            // Australia
+            [[0.78, 0.66], [0.90, 0.68], [0.91, 0.82], [0.79, 0.81]]
+        ];
+
+        ctx.fillStyle = '#182840';
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1;
+        continents.forEach(poly => {
+            ctx.beginPath();
+            poly.forEach(([px, py], i) => {
+                if (i === 0) ctx.moveTo(px * w, py * h);
+                else ctx.lineTo(px * w, py * h);
+            });
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+        });
+
+        // HQ Campus anchor (US West/Central)
+        const hq = { x: 0.19 * w, y: 0.39 * h };
+
+        // Draw curved subsea fiber arcs from HQ to every region (bright pulsing cyan if built, dashed dim if unbuilt)
+        GLOBAL_REGIONS.forEach((r, idx) => {
+            const rx = r.mapX * w;
+            const ry = r.mapY * h;
+            const owned = Boolean(this.game.globalRegions[r.id]);
+            const midX = (hq.x + rx) / 2;
+            const midY = Math.min(hq.y, ry) - 18 - (idx % 2) * 8;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(hq.x, hq.y);
+            ctx.quadraticCurveTo(midX, midY, rx, ry);
+            if (owned) {
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 1.8;
+            } else {
+                ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+                ctx.setLineDash([3, 3]);
+                ctx.lineWidth = 1;
+            }
+            ctx.stroke();
+
+            // Animated subsea fiber light packet along live arcs!
+            if (owned) {
+                const u = (tSec * 0.42 + idx * 0.23) % 1;
+                const inv = 1 - u;
+                const px = inv * inv * hq.x + 2 * inv * u * midX + u * u * rx;
+                const py = inv * inv * hq.y + 2 * inv * u * midY + u * u * ry;
+                ctx.fillStyle = '#e0f2fe';
+                ctx.beginPath();
+                ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.restore();
+        });
+
+        // Draw HQ beacon
+        ctx.fillStyle = '#10b981';
+        ctx.beginPath(); ctx.arc(hq.x, hq.y, 4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = 'bold 9.5px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('HQ', hq.x, hq.y - 7);
+
+        // Draw 5 International Hubs
+        GLOBAL_REGIONS.forEach((r, idx) => {
+            const rx = r.mapX * w;
+            const ry = r.mapY * h;
+            const owned = this.game.globalRegions[r.id];
+
+            if (owned) {
+                const pulse = 5 + Math.sin(tSec * 3.5 + idx) * 2.5;
+                ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath(); ctx.arc(rx, ry, pulse, 0, Math.PI * 2); ctx.stroke();
+            }
+
+            ctx.fillStyle = owned ? '#38bdf8' : '#64748b';
+            ctx.beginPath(); ctx.arc(rx, ry, owned ? 4.2 : 3.2, 0, Math.PI * 2); ctx.fill();
+
+            ctx.fillStyle = owned ? '#f1f5f9' : '#94a3b8';
+            ctx.font = '9px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(owned ? `${r.shortName} T${owned.level}` : r.shortName, rx, ry + 13);
+        });
+
+        ctx.restore();
     }
 
     _drawLineChart(canvas, series, opts = {}) {
@@ -1626,7 +2180,6 @@ export class UIManager {
         const plotW = w - padL - padR;
         const plotH = h - padT - padB;
 
-        // Compute Y range
         let maxVal = opts.fixedMax || 10;
         let minVal = 0;
         series.forEach(s => {
@@ -1638,7 +2191,6 @@ export class UIManager {
         if (!opts.fixedMax) maxVal = maxVal * 1.14;
         const range = Math.max(1, maxVal - minVal);
 
-        // Horizontal gridlines & Y labels
         ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
         ctx.fillStyle = '#64748b';
         ctx.font = '10px ui-monospace, monospace';
@@ -1659,7 +2211,6 @@ export class UIManager {
             ctx.fillText(lbl, padL - 6, y + 3);
         }
 
-        // Draw each series
         series.forEach(s => {
             const pts = s.data;
             if (!pts || pts.length < 2) return;

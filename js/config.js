@@ -1,7 +1,7 @@
 // Data Center Tycoon 3D - Master Game Configuration & Balance Definitions
 
-export const GAME_VERSION = 'v1.2.0';
-export const GAME_BUILD_LABEL = 'Scratch-Start Edition';
+export const GAME_VERSION = 'v2.0.0';
+export const GAME_BUILD_LABEL = 'Hyperscale Expansion';
 export const TILE_SIZE = 2.0; // World meters per grid cell
 export const GAME_DAY_SECONDS = 16; // Real seconds per in-game day at 1x speed
 export const MAX_UPGRADE_LEVEL = 5;
@@ -743,12 +743,15 @@ export const GAME_STAGES = [
     }
 ];
 
-// Stage 4/5 International Regional Data Centers
+// Stage 4/5 International Regional Data Centers (with normalized equirectangular world map coordinates)
 export const GLOBAL_REGIONS = [
     {
         id: 'us_east',
         name: 'US-East (Ashburn)',
+        shortName: 'Ashburn',
         region: 'North America',
+        mapX: 0.27,
+        mapY: 0.38,
         buildCost: 180000,
         upgradeBaseCost: 110000,
         dailyRevenueBase: 14500,
@@ -760,7 +763,10 @@ export const GLOBAL_REGIONS = [
     {
         id: 'eu_central',
         name: 'EU-Central (Frankfurt)',
+        shortName: 'Frankfurt',
         region: 'Europe',
+        mapX: 0.52,
+        mapY: 0.30,
         buildCost: 220000,
         upgradeBaseCost: 135000,
         dailyRevenueBase: 18200,
@@ -772,7 +778,10 @@ export const GLOBAL_REGIONS = [
     {
         id: 'ap_tokyo',
         name: 'AP-Northeast (Tokyo)',
+        shortName: 'Tokyo',
         region: 'Asia-Pacific',
+        mapX: 0.85,
+        mapY: 0.39,
         buildCost: 260000,
         upgradeBaseCost: 160000,
         dailyRevenueBase: 22400,
@@ -784,7 +793,10 @@ export const GLOBAL_REGIONS = [
     {
         id: 'sa_east',
         name: 'SA-East (São Paulo)',
+        shortName: 'São Paulo',
         region: 'South America',
+        mapX: 0.35,
+        mapY: 0.72,
         buildCost: 165000,
         upgradeBaseCost: 95000,
         dailyRevenueBase: 12800,
@@ -796,7 +808,10 @@ export const GLOBAL_REGIONS = [
     {
         id: 'me_dubai',
         name: 'ME-Central (Dubai)',
+        shortName: 'Dubai',
         region: 'Middle East',
+        mapX: 0.64,
+        mapY: 0.46,
         buildCost: 240000,
         upgradeBaseCost: 145000,
         dailyRevenueBase: 20500,
@@ -805,6 +820,224 @@ export const GLOBAL_REGIONS = [
         storageBonus: 820,
         bandwidthBonus: 340
     }
+];
+
+// Dynamic Weather System (rotates every 3-6 days)
+export const WEATHER_TYPES = {
+    sunny: {
+        id: 'sunny',
+        name: 'Clear & Sunny',
+        ambientOffsetC: 0.0,
+        solarMult: 1.25,
+        outageRiskMult: 0.7,
+        rainIntensity: 0,
+        tone: 'good',
+        effectText: 'Optimal conditions · +25% Solar Roof savings'
+    },
+    cool_breeze: {
+        id: 'cool_breeze',
+        name: 'Cool Overcast',
+        ambientOffsetC: -2.8,
+        solarMult: 0.85,
+        outageRiskMult: 0.9,
+        rainIntensity: 0,
+        tone: 'info',
+        effectText: '-2.8°C ambient cooling relief · -15% Solar'
+    },
+    heatwave: {
+        id: 'heatwave',
+        name: 'Summer Heatwave',
+        ambientOffsetC: 5.5,
+        solarMult: 1.35,
+        outageRiskMult: 1.3,
+        rainIntensity: 0,
+        tone: 'warn',
+        effectText: '+5.5°C ambient heat load · +35% Solar output'
+    },
+    storm: {
+        id: 'storm',
+        name: 'Thunderstorm',
+        ambientOffsetC: -1.5,
+        solarMult: 0.45,
+        outageRiskMult: 2.5,
+        rainIntensity: 1.0,
+        tone: 'crit',
+        effectText: 'Rain & lightning · 2.5× grid outage risk'
+    }
+};
+
+// Bank Loans & Credit Lines (max 2 active simultaneously for tight balance)
+export const LOAN_PRODUCTS = [
+    {
+        id: 'seed_loan',
+        name: 'Seed Equipment Credit',
+        principal: 15000,
+        interestPct: 6,
+        termDays: 20,
+        minStage: 1,
+        minCreditScore: 550,
+        description: 'Low-interest starter financing to jump-start your first racks and servers.'
+    },
+    {
+        id: 'growth_loan',
+        name: 'Facility Expansion Loan',
+        principal: 65000,
+        interestPct: 9,
+        termDays: 30,
+        minStage: 2,
+        minCreditScore: 630,
+        description: 'Mid-size capital for server room wings, cooling plants, and GPU fleets.'
+    },
+    {
+        id: 'hyperscale_bond',
+        name: 'Hyperscale Corporate Bond',
+        principal: 250000,
+        interestPct: 11,
+        termDays: 40,
+        minStage: 3,
+        minCreditScore: 710,
+        description: 'Institutional credit line built for AI clusters and international cloud hubs.'
+    }
+];
+
+// Dynamic Contract Negotiation Modifiers
+export const SLA_TIERS = {
+    standard: {
+        id: 'standard',
+        label: 'Standard SLA',
+        payMult: 1.0,
+        uptimeAdd: 0.0,
+        breachPenaltyMult: 1.0,
+        desc: 'Baseline uptime & payout.'
+    },
+    strict: {
+        id: 'strict',
+        label: 'Strict SLA (+22% Pay)',
+        payMult: 1.22,
+        uptimeAdd: 0.7,
+        breachPenaltyMult: 1.5,
+        desc: '+0.7% tighter uptime & 1.5× faster breach churn.'
+    },
+    mission_critical: {
+        id: 'mission_critical',
+        label: 'Mission Critical (+42% Pay)',
+        payMult: 1.42,
+        uptimeAdd: 1.4,
+        breachPenaltyMult: 2.0,
+        desc: 'Up to 99.6% uptime required & 2× breach penalty.'
+    }
+};
+
+export const CONTRACT_TERM_OPTIONS = {
+    short: {
+        id: 'short',
+        label: 'Short Term (-8% Pay)',
+        durationMult: 0.7,
+        payMult: 0.92,
+        cancelFeeMult: 1.2
+    },
+    standard: {
+        id: 'standard',
+        label: 'Standard Term',
+        durationMult: 1.0,
+        payMult: 1.0,
+        cancelFeeMult: 2.0
+    },
+    long: {
+        id: 'long',
+        label: 'Long Lock-In (+12% Pay)',
+        durationMult: 1.5,
+        payMult: 1.12,
+        cancelFeeMult: 3.5
+    }
+};
+
+// Official Industry Certifications (Uptime Tier I–IV, SOC2/ISO, LEED Green)
+export const CERTIFICATIONS = [
+    {
+        id: 'tier_1',
+        name: 'Uptime Tier I',
+        badge: 'TIER I',
+        rewardText: '+5% Contract Payouts',
+        reqText: '≥ 1 Rack, ≥ 2 Servers, ≥ 96% Uptime',
+        payoutBonus: 0.05,
+        valuationBonus: 15000
+    },
+    {
+        id: 'tier_2',
+        name: 'Uptime Tier II',
+        badge: 'TIER II',
+        rewardText: '+7% Contract Payouts · +20 Credit',
+        reqText: 'UPS installed, ≥ 20% Cooling surplus, ≥ 98% Uptime',
+        payoutBonus: 0.07,
+        creditBonus: 20,
+        valuationBonus: 40000
+    },
+    {
+        id: 'tier_3',
+        name: 'Uptime Tier III',
+        badge: 'TIER III',
+        rewardText: '+10% Contract Payouts · +30 Credit',
+        reqText: 'Generators ≥ 75% load, ≥ 2 Staff, ≥ 99% Uptime',
+        payoutBonus: 0.10,
+        creditBonus: 30,
+        valuationBonus: 95000
+    },
+    {
+        id: 'tier_4',
+        name: 'Uptime Tier IV Fault-Tolerant',
+        badge: 'TIER IV',
+        rewardText: '+14% Contract Payouts · +$150k Valuation',
+        reqText: 'Backup ≥ 100% load, Security ≥ 75, ≥ 99.5% Uptime',
+        payoutBonus: 0.14,
+        creditBonus: 40,
+        valuationBonus: 150000
+    },
+    {
+        id: 'iso_soc2',
+        name: 'ISO 27001 / SOC2 Type II',
+        badge: 'SOC2',
+        rewardText: '+12% Enterprise/Gov Pay · -30% Cyber Risk',
+        reqText: 'Security Rating ≥ 80 & Security Hub + Specialist',
+        govEnterpriseBonus: 0.12,
+        cyberRiskReduction: 0.30,
+        valuationBonus: 70000
+    },
+    {
+        id: 'leed_green',
+        name: 'LEED Green Data Center',
+        badge: 'GREEN',
+        rewardText: '-10% Electricity Bills · +10% Valuation',
+        reqText: 'Renewable Energy researched & Cold-Aisle Efficiency ≥ 10%',
+        elecDiscount: 0.10,
+        valuationPct: 0.10
+    }
+];
+
+// Global Cloud Competitors for Market Share Leaderboard
+export const RIVAL_COMPANIES = [
+    { id: 'r1', name: 'MetroColo Local', baseScore: 65, growthPerDay: 0.5, hq: 'Chicago' },
+    { id: 'r2', name: 'SkyRack Hosting', baseScore: 220, growthPerDay: 1.4, hq: 'Dallas' },
+    { id: 'r3', name: 'Vortex Cloud Systems', baseScore: 720, growthPerDay: 3.2, hq: 'London' },
+    { id: 'r4', name: 'TitanGrid Infrastructure', baseScore: 2100, growthPerDay: 7.5, hq: 'Frankfurt' },
+    { id: 'r5', name: 'HyperNova Cloud', baseScore: 5400, growthPerDay: 14.0, hq: 'Tokyo' },
+    { id: 'r6', name: 'OmniScale Global', baseScore: 12500, growthPerDay: 24.0, hq: 'Ashburn' }
+];
+
+// Unlockable Achievements & Milestone Trophies (balanced capped permanent perks)
+export const ACHIEVEMENTS = [
+    { id: 'first_boot', name: 'First Boot', desc: 'Install your very first server inside a rack.', rewardText: '+$500 Grant', rewardCash: 500 },
+    { id: 'first_profit', name: 'In the Black', desc: 'Reach positive daily net profit.', rewardText: '+2% Contract Rev', perkKey: 'contractRev', perkVal: 0.02 },
+    { id: 'thermal_arch', name: 'Thermal Architect', desc: 'Build a Cold-Aisle rack layout for ≥ 10% cooling efficiency.', rewardText: '+4% Cooling Output', perkKey: 'coolingBonus', perkVal: 0.04 },
+    { id: 'credit_star', name: 'Creditworthy', desc: 'Pay off a corporate loan in full or reach 700+ Credit Score.', rewardText: '+25 Credit Score', perkKey: 'creditFlat', perkVal: 25 },
+    { id: 'six_figures', name: 'Six-Figure Operator', desc: 'Reach $100,000 in Company Valuation.', rewardText: '-2% Maintenance', perkKey: 'maintDisc', perkVal: 0.02 },
+    { id: 'zero_downtime', name: 'Five Nines Discipline', desc: 'Maintain ≥ 99.5% uptime for 10 consecutive days with active clients.', rewardText: '+3% Contract Rev', perkKey: 'contractRev', perkVal: 0.03 },
+    { id: 'full_team', name: 'Full Engineering Squad', desc: 'Employ at least 6 staff specialists simultaneously.', rewardText: '+3% Server Perf', perkKey: 'serverPerf', perkVal: 0.03 },
+    { id: 'green_campus', name: 'Green Energy Pioneer', desc: 'Unlock Campus Solar & Renewables and earn LEED certification.', rewardText: '-4% Electricity', perkKey: 'elecDisc', perkVal: 0.04 },
+    { id: 'millionaire', name: 'Million-Dollar Cloud', desc: 'Surpass $1,000,000 Company Valuation.', rewardText: '+3% Contract Rev', perkKey: 'contractRev', perkVal: 0.03 },
+    { id: 'tier_four', name: 'Fault-Tolerant Fortress', desc: 'Earn official Uptime Tier IV certification.', rewardText: '+3% Server Perf', perkKey: 'serverPerf', perkVal: 0.03 },
+    { id: 'ai_cluster', name: 'AI Supercluster', desc: 'Deploy 4 or more AI Tensor Cluster servers.', rewardText: '-3% Power Draw', perkKey: 'powerSave', perkVal: 0.03 },
+    { id: 'global_king', name: '#1 Global Cloud Empire', desc: 'Claim the #1 rank on the Global Cloud Leaderboard!', rewardText: '+5% Global Prestige', perkKey: 'contractRev', perkVal: 0.05 }
 ];
 
 export const FIRST_NAMES = [
@@ -818,3 +1051,4 @@ export const LAST_NAMES = [
     'Alvarez', 'Mercer', 'Bhatia', 'Novak', 'Kim', 'Sterling', 'Hassan', 'Brooks',
     'Moreau', 'Nakamura', 'Silva', 'Keller', 'Singh', 'Diaz', 'Cho', 'Bennett'
 ];
+
