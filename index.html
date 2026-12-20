@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Data Center Tycoon 3D — Cloud Infrastructure Simulation</title>
+    <meta name="description" content="Build, manage, and scale a realistic 3D data center empire in your browser with interactive server racks, power & cooling simulation, contracts, staff, and R&D.">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230ea5e9'/%3E%3Crect x='6' y='7' width='20' height='7' rx='2' fill='%230c1424'/%3E%3Crect x='6' y='17' width='20' height='7' rx='2' fill='%230c1424'/%3E%3Ccircle cx='10' cy='10.5' r='1.5' fill='%2310b981'/%3E%3Ccircle cx='10' cy='20.5' r='1.5' fill='%2338bdf8'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="./css/style.css">
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "./js/vendor/three.module.js",
+            "three/addons/": "./js/vendor/"
+        }
+    }
+    </script>
+</head>
+<body>
+    <!-- Fullscreen 3D WebGL Viewport -->
+    <div id="viewport" class="viewport" aria-label="3D Data Center Viewport"></div>
+
+    <!-- Top Telemetry & Controls HUD -->
+    <header class="topbar" role="banner">
+        <div class="topbar-brand">
+            <div class="brand-mark" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="18" height="6" rx="1.5"/>
+                    <rect x="3" y="11" width="18" height="6" rx="1.5"/>
+                    <circle cx="7" cy="6" r="1" fill="currentColor"/>
+                    <circle cx="7" cy="14" r="1" fill="currentColor"/>
+                    <path d="M12 17v4M8 21h8"/>
+                </svg>
+            </div>
+            <div class="brand-text">
+                <h1>Data Center Tycoon 3D</h1>
+                <button id="stage-badge-btn" class="stage-subtitle" title="View Stage Progression">Stage 1 · Small Server Room</button>
+            </div>
+        </div>
+
+        <div class="telemetry-strip" aria-label="Live Facility Metrics">
+            <div class="metric-chip" title="Available Cash & Live Revenue/sec">
+                <span class="metric-label">Cash</span>
+                <span class="metric-value metric-cash" id="hud-cash">$48,000</span>
+                <span class="metric-sub" id="hud-rev-sec">+$0/s</span>
+            </div>
+            <div class="metric-chip" title="Installed Servers & Racks">
+                <span class="metric-label">Fleet</span>
+                <span class="metric-value" id="hud-servers">0 srv</span>
+                <span class="metric-sub" id="hud-racks">0 racks</span>
+            </div>
+            <div class="metric-chip" id="hud-power-chip" title="Electricity Load vs Available Capacity">
+                <span class="metric-label">Power</span>
+                <span class="metric-value" id="hud-power">0 / 60 kW</span>
+                <div class="mini-bar"><div class="mini-bar-fill" id="hud-power-bar"></div></div>
+            </div>
+            <div class="metric-chip" id="hud-temp-chip" title="Data Hall Thermal Status">
+                <span class="metric-label">Temp</span>
+                <span class="metric-value" id="hud-temp">22.0°C</span>
+                <span class="metric-sub" id="hud-cool-ratio">Optimal</span>
+            </div>
+            <div class="metric-chip" title="Rolling SLA Uptime">
+                <span class="metric-label">Uptime</span>
+                <span class="metric-value metric-good" id="hud-uptime">99.7%</span>
+                <span class="metric-sub" id="hud-customers">1 client</span>
+            </div>
+        </div>
+
+        <div class="topbar-actions">
+            <div class="time-cluster" role="group" aria-label="Simulation Speed">
+                <span class="day-counter" id="hud-day">Day 1</span>
+                <button class="speed-btn" data-speed="0" id="speed-0" title="Pause (Space)">❚❚</button>
+                <button class="speed-btn active" data-speed="1" id="speed-1" title="Normal Speed">1x</button>
+                <button class="speed-btn" data-speed="2" id="speed-2" title="Fast Speed">2x</button>
+                <button class="speed-btn" data-speed="4" id="speed-4" title="Ultra Speed">4x</button>
+            </div>
+            <button class="icon-btn" id="btn-quick-light" title="Cycle Lighting (Day / Dusk / Night)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+                </svg>
+            </button>
+            <button class="icon-btn" id="btn-quick-save" title="Quick Save Game">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                    <polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>
+                </svg>
+            </button>
+        </div>
+    </header>
+
+    <!-- Active Random Events Ribbon -->
+    <div id="active-events-bar" class="active-events-bar" aria-live="polite"></div>
+
+    <!-- Left Navigation Rail (All 11 Management Sections) -->
+    <nav class="nav-rail" aria-label="Management Navigation">
+        <button class="nav-item active" data-tab="overview" id="nav-overview" title="Overview Dashboard">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+            <span>Overview</span>
+        </button>
+        <button class="nav-item" data-tab="build" id="nav-build" title="Build & Construction (B)">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+            <span>Build</span>
+        </button>
+        <button class="nav-item" data-tab="servers" id="nav-servers" title="Server Hardware Management">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><circle cx="6" cy="6.5" r="1" fill="currentColor"/><circle cx="6" cy="17.5" r="1" fill="currentColor"/></svg>
+            <span>Servers</span>
+        </button>
+        <button class="nav-item" data-tab="infrastructure" id="nav-infrastructure" title="Facility Inventory & Global Regions">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6"/></svg>
+            <span>Infra</span>
+        </button>
+        <button class="nav-item" data-tab="power" id="nav-power" title="Power & Cooling Systems">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span>Power</span>
+        </button>
+        <button class="nav-item" data-tab="employees" id="nav-employees" title="Employees & Operations Team">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Staff</span>
+        </button>
+        <button class="nav-item" data-tab="customers" id="nav-customers" title="Customer Contracts & SLAs">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>Clients</span>
+        </button>
+        <button class="nav-item" data-tab="research" id="nav-research" title="Technology Research Tree">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6M10 3v6.5L5.2 18.2A2 2 0 0 0 7 21h10a2 2 0 0 0 1.8-2.8L14 9.5V3"/></svg>
+            <span>R&amp;D</span>
+        </button>
+        <button class="nav-item" data-tab="finances" id="nav-finances" title="Finances & P&L Statement">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+            <span>Finance</span>
+        </button>
+        <button class="nav-item" data-tab="statistics" id="nav-statistics" title="Analytics & Live Charts">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span>Stats</span>
+        </button>
+        <button class="nav-item" data-tab="settings" id="nav-settings" title="Audio, Graphics & Save Settings">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+        </button>
+    </nav>
+
+    <!-- Collapsible Left Management Drawer -->
+    <aside id="side-drawer" class="side-drawer" aria-label="Management Panel">
+        <div class="drawer-header">
+            <h2 id="drawer-title">Overview</h2>
+            <button id="btn-close-drawer" class="drawer-close" title="Collapse Panel (Maximize 3D View)">✕</button>
+        </div>
+        <div id="drawer-body" class="drawer-body"></div>
+    </aside>
+
+    <!-- Floating 3D Object Selection Inspector (Right Side) -->
+    <section id="inspector-card" class="inspector-card hidden" aria-label="Selected Equipment Inspector"></section>
+
+    <!-- Active Build / Move Placement Banner -->
+    <div id="placement-banner" class="placement-banner hidden" role="status">
+        <div class="placement-info">
+            <span class="placement-mode-tag" id="placement-mode-tag">BUILD</span>
+            <strong id="placement-item-name">Server Rack</strong>
+            <span class="placement-meta" id="placement-item-meta">Indoor Hall · $2,800</span>
+        </div>
+        <div class="placement-actions">
+            <button id="btn-rotate-ghost" class="btn btn-sm btn-secondary">Rotate [R]</button>
+            <button id="btn-cancel-ghost" class="btn btn-sm btn-danger">Cancel [Esc]</button>
+        </div>
+    </div>
+
+    <!-- Bottom-Center 3D Camera & Viewport Controls Dock -->
+    <div class="camera-dock" role="toolbar" aria-label="3D Camera Controls">
+        <button id="btn-toggle-view" class="dock-btn dock-btn-primary" title="Toggle Building Exterior / Interior Cutaway (V)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            <span id="label-view-mode">Interior View</span>
+        </button>
+        <div class="dock-divider"></div>
+        <button class="dock-btn cam-preset active" data-preset="interior" id="cam-interior">Interior</button>
+        <button class="dock-btn cam-preset" data-preset="building" id="cam-building">Campus</button>
+        <button class="dock-btn cam-preset" data-preset="isometric" id="cam-isometric">Isometric</button>
+        <button class="dock-btn cam-preset" data-preset="aisle" id="cam-aisle">Aisle</button>
+        <button class="dock-btn cam-preset" data-preset="utility" id="cam-utility">Utility</button>
+        <div class="dock-divider"></div>
+        <button id="btn-thermal-toggle" class="dock-btn" title="Toggle 3D Thermal Heatmap Overlay">Thermal</button>
+        <button id="btn-reset-camera" class="dock-btn" title="Reset Camera Position">Reset</button>
+    </div>
+
+    <!-- Notification Toast Stack -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <!-- Interactive Modal Overlay (Random Events & Confirmations) -->
+    <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div id="modal-box" class="modal-box"></div>
+    </div>
+
+    <script type="module" src="./js/main.js"></script>
+</body>
+</html>
