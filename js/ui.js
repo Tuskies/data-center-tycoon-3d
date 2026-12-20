@@ -5,10 +5,13 @@ import {
     BUILDINGS,
     EMPLOYEE_ROLES,
     FLOOR_ZONES,
+    GAME_BUILD_LABEL,
     GAME_STAGES,
+    GAME_VERSION,
     GLOBAL_REGIONS,
     MAX_UPGRADE_LEVEL,
     RESEARCH_TREE,
+    SAVE_STORAGE_KEY,
     SERVER_TYPES
 } from './config.js';
 
@@ -1259,6 +1262,16 @@ export class UIManager {
             : 'Not saved yet';
 
         return `
+            <div class="card">
+                <div class="card-row">
+                    <div>
+                        <div class="card-title">Version</div>
+                        <div style="font-size:11px;color:var(--text-secondary);">${GAME_BUILD_LABEL} · Save Slot <code>${SAVE_STORAGE_KEY}</code></div>
+                    </div>
+                    <span class="spec-pill info" id="settings-version-badge">${GAME_VERSION}</span>
+                </div>
+            </div>
+
             <div class="card">
                 <div class="card-title">Company Profile</div>
                 <div class="setting-row">

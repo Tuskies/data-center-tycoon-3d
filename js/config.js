@@ -1,5 +1,7 @@
 // Data Center Tycoon 3D - Master Game Configuration & Balance Definitions
 
+export const GAME_VERSION = 'v1.2.0';
+export const GAME_BUILD_LABEL = 'Scratch-Start Edition';
 export const TILE_SIZE = 2.0; // World meters per grid cell
 export const GAME_DAY_SECONDS = 16; // Real seconds per in-game day at 1x speed
 export const MAX_UPGRADE_LEVEL = 5;
